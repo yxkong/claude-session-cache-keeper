@@ -215,3 +215,10 @@ test('Claude Desktop labels select the request ID rather than the display name o
   inputs[0].click();v.$('models-save').click();await until(()=>v.$('models-message').textContent.includes('已保存 1 个模型'));
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(v.dir,'model-rules.json'),'utf8')).models,['request-model']);
 });
+
+test('opening prefetched updates preserves verified packages without checking and downloading again',async t=>{
+ const actions=[],updates={phase:'downloaded',checkedAt:Date.now()-120000,app:{current:'0.4.0',latest:'0.5.0',available:true,downloadable:true,native:true,ready:true},plugin:{}};
+ const v=await view(t,{demo:false,updates,update:async action=>{actions.push(action);return updates;}});
+ assert.equal(v.$('updates').textContent,'安装更新');v.$('updates').click();
+ assert.equal(v.$('updates-dialog').open,true);assert.deepEqual(actions,[]);assert.equal(v.$('app-apply').disabled,false);
+});

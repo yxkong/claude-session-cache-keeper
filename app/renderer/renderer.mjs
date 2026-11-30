@@ -240,7 +240,7 @@ async function updateAction(action) {
   catch(e){updateState={...updateState,phase:'error',message:e.message};}
   finally{if(action!=='cancel')updateBusy=false;renderUpdates();}
 }
-function showUpdates(){openDialog('updates-dialog');renderUpdates();if((!updateState?.checkedAt || Date.now()-updateState.checkedAt>60000) && !updateBusy)updateAction('check');}
+function showUpdates(){openDialog('updates-dialog');renderUpdates();if((!updateState?.checkedAt || Date.now()-updateState.checkedAt>60000) && !updateState?.app?.ready && !updateState?.plugin?.ready && !updateBusy)updateAction('check');}
 $('updates').addEventListener('click',showUpdates);
 $('updates-close').addEventListener('click',()=>{const d=$('updates-dialog');if(d.close)d.close();else d.removeAttribute('open');});
 for(const [id,action] of [['update-check','check'],['app-download','download-app'],['app-apply','apply-app'],['plugin-download','download-plugin'],['plugin-apply','apply-plugin'],['update-cancel','cancel'],['release-page','release']])$(id).addEventListener('click',()=>updateAction(action));

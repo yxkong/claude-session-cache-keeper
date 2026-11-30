@@ -10,10 +10,11 @@ const target=process.argv.find(a=>a.startsWith('--target='))?.slice(9)||(host===
 const bundles=host==='darwin'?'app':host==='win32'?'nsis':'deb,appimage';
 const signed=Boolean(config.tauriUpdaterPublicKey&&process.env.TAURI_SIGNING_PRIVATE_KEY);
 await fs.mkdir('.tmp',{recursive:true});
-const override={bundle:{createUpdaterArtifacts:signed}};
+const override={bundle:{createUpdaterArtifacts:signed},plugins:{updater:{pubkey:config.tauriUpdaterPublicKey||''}}};
 if(host==='darwin')override.bundle.macOS={signingIdentity:process.env.APPLE_SIGNING_IDENTITY||'-'};
 if(host==='darwin')override.app={windows:[{label:'main',title:'CacheKeeper · by yxkong',width:1080,height:820,minWidth:930,minHeight:670,backgroundColor:'#F3FAFA',titleBarStyle:'Overlay',hiddenTitle:true}]};
 await fs.writeFile('.tmp/tauri-build.json',JSON.stringify(override));
+if(process.argv.includes('--config-only'))process.exit(0);
 const flags=[process.env.RUSTFLAGS||'',`--remap-path-prefix=${root}=/source`,`--remap-path-prefix=${os.homedir()}=/build-home`].filter(Boolean).join(' ');
 const run=(exe,args,extra={})=>{const r=spawn.sync(exe,args,{cwd:root,stdio:'inherit',env:{...process.env,...extra}});if(r.error||r.status!==0)throw r.error||new Error(`${exe} exited ${r.status}`);};
 run(process.execPath,['scripts/notices.mjs',target]);

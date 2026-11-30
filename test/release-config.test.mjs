@@ -25,3 +25,11 @@ test('one version command prepares a stable release and local versions fail the 
  const file=path.join(root,'plugin/hooks/register.ts');await fs.writeFile(file,(await fs.readFile(file,'utf8')).replace("pluginVersion: '0.3.0'","pluginVersion: '0.2.2'"));
  await assert.rejects(checkVersions({directory:root}),/runtime/);
 });
+
+import {execFileSync} from 'node:child_process';
+test('signed packaging gives the Tauri CLI the same public key as the runtime',async()=>{
+ execFileSync(process.execPath,['scripts/package.mjs','--config-only'],{env:{...process.env,TAURI_SIGNING_PRIVATE_KEY:'synthetic-signing-key'}});
+ const config=JSON.parse(await fs.readFile('release-config.json','utf8')),build=JSON.parse(await fs.readFile('.tmp/tauri-build.json','utf8'));
+ assert.ok(config.tauriUpdaterPublicKey);assert.equal(build.plugins.updater.pubkey,config.tauriUpdaterPublicKey);assert.equal(build.bundle.createUpdaterArtifacts,true);
+ assert.ok(!JSON.stringify(build).includes('synthetic-signing-key'));
+});
