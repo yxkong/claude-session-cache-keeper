@@ -6,7 +6,7 @@ const root=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const cargoVersion=text=>text.match(/\[package\][\s\S]*?^version = "([^"]+)"/m)?.[1];
 const lockVersion=text=>text.match(/name = "cachekeeper"\nversion = "([^"]+)"/)?.[1];
 export async function versionState(directory=root){
- const read=name=>fs.readFile(path.join(directory,name),'utf8');
+ const read=async name=>(await fs.readFile(path.join(directory,name),'utf8')).replace(/\r\n/g,'\n');
  const [pkg,lock,plugin,cargo,cargoLock,register,index]=await Promise.all(['package.json','package-lock.json','plugin/.claude-plugin/plugin.json','src-tauri/Cargo.toml','src-tauri/Cargo.lock','plugin/hooks/register.ts','INDEX.md'].map(read));
  return {pkg:JSON.parse(pkg),lock:JSON.parse(lock),plugin:JSON.parse(plugin),cargo,cargoLock,register,index};
 }
