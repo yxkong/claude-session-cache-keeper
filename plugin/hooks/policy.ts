@@ -1,6 +1,13 @@
 // Adapted from cache-tax's request clock, single-flight fork and cache-hit checks.
 // Unlike upstream, there is no global switch or automatic cold-write activation.
 export type Policy = { minSeconds: number; maxSeconds: number; maxAttempts: number; minCachedTokens: number }
+export type ModelRules = { schema: 1; models: string[]; policy?: Policy }
+export function validateModelRules(value: unknown): value is ModelRules {
+  const rules = value as ModelRules | null
+  return rules?.schema === 1 && Array.isArray(rules.models)
+    && (rules.policy === undefined || validatePolicy(rules.policy))
+    && rules.models.every(model => typeof model === 'string' && model.length > 0 && model.length <= 256 && !/[\s\x00-\x1f\x7f]/.test(model))
+}
 export type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
 export const defaults: Policy = { minSeconds: 260, maxSeconds: 280, maxAttempts: 6, minCachedTokens: 0 }
 // Exported to the build-time Rust contract generator; this remains the sole owner.

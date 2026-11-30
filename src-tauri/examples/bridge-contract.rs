@@ -22,6 +22,11 @@ fn main() {
         };
         let request: Value = serde_json::from_str(&line).unwrap();
         let result = match request["method"].as_str() {
+            Some("modelRules") => repo.model_rules(),
+            Some("saveModelRules") => repo.save_model_rules(&request["rules"]),
+            Some("desktopModels") => Ok(cachekeeper_lib::models::read(std::path::Path::new(
+                request["directory"].as_str().unwrap(),
+            ))),
             Some("validateCatalog") => {
                 cachekeeper_lib::release::catalog(&request["catalog"]).map(|_| json!(true))
             }

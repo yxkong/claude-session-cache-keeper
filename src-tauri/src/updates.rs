@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -60,6 +60,8 @@ pub struct Runtime {
     pub exit_allowed: AtomicBool,
     pub quit_running: AtomicBool,
     pub last_error: Mutex<Option<String>>,
+    pub connector: Mutex<Value>,
+    connector_checked: AtomicU64,
 }
 pub struct Operation<'a>(&'a Runtime);
 impl Drop for Operation<'_> {
@@ -78,7 +80,7 @@ impl Runtime {
         let config: Value = serde_json::from_str(include_str!("../../release-config.json"))
             .map_err(|e| e.to_string())?;
         let source = Source::new(config["repository"].as_str().unwrap_or(""))?;
-        let status = json!({"phase":"idle","repository":source.repository,"app":{"current":VERSION},"plugin":{"bundled":plugin_version()},"progress":null,"message":"按需检查，下载后由你决定何时安装。"});
+        let status = json!({"phase":"idle","repository":source.repository,"app":{"current":VERSION},"plugin":{"bundled":plugin_version()},"progress":null,"message":"启动时自动检查并下载更新，由你决定何时安装。"});
         Ok(Self {
             bridge: Mutex::new(bridge),
             root,
@@ -96,6 +98,8 @@ impl Runtime {
             exit_allowed: AtomicBool::new(false),
             quit_running: AtomicBool::new(false),
             last_error: Mutex::new(None),
+            connector: Mutex::new(json!({"bundledVersion":plugin_version()})),
+            connector_checked: AtomicU64::new(0),
         })
     }
     pub fn patch(&self, f: impl FnOnce(&mut Value)) {
@@ -110,12 +114,58 @@ impl Runtime {
         let mut repo = self.bridge.lock().map_err(|_| "状态锁不可用")?;
         let rows = repo.refresh(bridge::now())?;
         let mut warnings = repo.warnings.clone();
+        let rules = repo.model_rules().unwrap_or_else(|e| {
+            warnings.push(e);
+            json!({"schema":1,"models":[]})
+        });
+        let models = if self.demo {
+            json!({"source":"unavailable","models":[]})
+        } else {
+            installer::home()
+                .map(|home| crate::models::read(&crate::models::library(&home)))
+                .unwrap_or_else(|_| json!({"source":"unavailable","models":[]}))
+        };
         if let Some(e) = self.last_error.lock().unwrap().as_ref() {
             warnings.push(e.clone());
         }
         Ok(
-            json!({"sessions":rows,"warnings":warnings,"version":VERSION,"executorVersion":plugin_version(),"platform":platform(),"arch":arch(),"demo":self.demo,"updates":self.snapshot(),"guideSeen":crate::support::guide_seen(&self.root)}),
+            json!({"sessions":rows,"modelRules":rules,"modelCatalog":models,"connector":self.connector.lock().unwrap().clone(),"warnings":warnings,"version":VERSION,"executorVersion":plugin_version(),"platform":platform(),"arch":arch(),"demo":self.demo,"updates":self.snapshot(),"guideSeen":crate::support::guide_seen(&self.root)}),
         )
+    }
+    pub async fn refresh_connector(&self) {
+        let now = bridge::now();
+        if now.saturating_sub(self.connector_checked.load(Ordering::SeqCst)) < 15_000 {
+            return;
+        }
+        self.connector_checked.store(now, Ordering::SeqCst);
+        let value = if self.demo {
+            json!({"demo":true,"bundledVersion":plugin_version()})
+        } else {
+            match async {
+                let cli = installer::find_cli(&NativeRunner).await?;
+                installer::installed(&cli, &NativeRunner).await
+            }
+            .await
+            {
+                Ok(p) => {
+                    json!({"installedVersion":p.as_ref().map(|v| &v["version"]),"enabled":p.as_ref().is_some_and(|v|v["enabled"]==true),"bundledVersion":plugin_version()})
+                }
+                Err(e) => json!({"error":e,"bundledVersion":plugin_version()}),
+            }
+        };
+        *self.connector.lock().unwrap() = value;
+    }
+    pub async fn background_updates(self: Arc<Self>, app: tauri::AppHandle) {
+        if self.demo {
+            return;
+        }
+        loop {
+            if self.snapshot()["app"]["ready"] != true && self.snapshot()["plugin"]["ready"] != true
+            {
+                let _ = self.update(&app, "check").await;
+            }
+            tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+        }
     }
     pub fn idle(&self) -> Result<()> {
         self.bridge.lock().map_err(|_| "状态锁不可用")?.idle()
@@ -139,14 +189,16 @@ impl Runtime {
         self.idle()?;
         let runner = NativeRunner;
         let cli = installer::find_cli(&runner).await?;
-        installer::install(
+        let result = installer::install(
             &self.resources.join("marketplace"),
             &self.root,
             &self.bridge,
             &cli,
             &runner,
         )
-        .await
+        .await;
+        self.connector_checked.store(0, Ordering::SeqCst);
+        result
     }
     pub async fn update(self: &Arc<Self>, app: &tauri::AppHandle, action: &str) -> Result<Value> {
         if action == "cancel" {
@@ -169,7 +221,24 @@ impl Runtime {
         let _guard = self.begin()?;
         let cancel = self.cancel.lock().unwrap().clone();
         let result = match action {
-            "check" => self.check(&cancel).await,
+            "check" => {
+                async {
+                    // Checking also prefetches updates; installation remains an explicit action.
+                    self.check(&cancel).await?;
+                    if !self.demo {
+                        if self.snapshot()["app"]["available"] == true {
+                            self.download_app(app, &cancel).await?;
+                        }
+                        if self.snapshot()["plugin"]["available"] == true
+                            && self.snapshot()["plugin"]["compatible"] == true
+                        {
+                            self.download_plugin(&cancel).await?;
+                        }
+                    }
+                    Ok(())
+                }
+                .await
+            }
             "download-plugin" => self.download_plugin(&cancel).await,
             "apply-plugin" => self.apply_plugin().await,
             "download-app" => self.download_app(app, &cancel).await,
@@ -206,7 +275,7 @@ impl Runtime {
                 v.and_then(|p| {
                     p["version"]
                         .as_str()
-                        .filter(|s| release::stable(s))
+                        .filter(|s| semver::Version::parse(s).is_ok())
                         .map(str::to_owned)
                 }),
                 String::new(),
@@ -313,6 +382,11 @@ impl Runtime {
         let cli = installer::find_cli(&NativeRunner).await?;
         self.idle()?;
         installer::install(&stage, &self.root, &self.bridge, &cli, &NativeRunner).await?;
+        self.connector_checked.store(0, Ordering::SeqCst);
+        if let Some(parent) = stage.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+        *self.plugin_stage.lock().unwrap() = None;
         self.patch(|s|{s["plugin"]["current"]=s["plugin"]["latest"].clone();s["plugin"]["available"]=json!(false);s["plugin"]["ready"]=json!(false);s["phase"]=json!("installed");s["message"]=json!("插件已安装。请在目标 Claude 会话手动重载；若仍为旧版，待任务结束后重启 Claude。新连接默认关闭。");});
         Ok(())
     }
@@ -425,6 +499,7 @@ impl Runtime {
             self.patch(|s| s["app"]["ready"] = json!(false));
             return Err(e.to_string());
         }
+        let _ = std::fs::remove_file(&download.file);
         app.restart();
     }
 }

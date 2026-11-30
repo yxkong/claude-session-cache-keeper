@@ -2,6 +2,7 @@ import semver from 'semver';
 export const PRODUCT = 'io.yxkong.cachekeeper';
 export const PLUGIN_FILES = Object.freeze(['plugin/.claude-plugin/plugin.json','plugin/.claude-plugin/icon.png','plugin/hooks/hooks.json','plugin/hooks/register.ts','plugin/hooks/policy.ts','plugin/LICENSE','plugin/THIRD_PARTY_NOTICES.md','.claude-plugin/marketplace.json']);
 export const stableVersion = v => typeof v === 'string' && semver.valid(v) === v && !semver.prerelease(v);
+export const localVersion = v => typeof v === 'string' && semver.valid(v) === v && semver.prerelease(v)?.length === 2 && semver.prerelease(v)?.[0] === 'local' && Number.isSafeInteger(semver.prerelease(v)?.[1]) && semver.prerelease(v)[1] >= 1 && !semver.parse(v).build.length;
 export function validateAsset(a, limit = 1024 ** 3) {
   if (!a || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,180}$/.test(a.file || '') || !Number.isSafeInteger(a.bytes) || a.bytes < 1 || a.bytes > limit || !/^[a-f0-9]{64}$/.test(a.sha256 || '')) throw new Error('更新包地址、大小或校验值无效。');
   return a;
@@ -18,8 +19,8 @@ export function validateCatalog(m) {
   }
   return m;
 }
-export function validateBundle(b, expected) {
-  if (b?.schema !== 1 || !stableVersion(b.version) || b.bridgeProtocol !== 1 || !stableVersion(b.minAppVersion) || !Array.isArray(b.files) || b.files.length !== PLUGIN_FILES.length || (expected && (b.version !== expected.version || b.bridgeProtocol !== expected.bridgeProtocol || b.minAppVersion !== expected.minAppVersion))) throw new Error('插件包版本或兼容性校验失败。');
+export function validateBundle(b, expected, {allowLocal=false}={}) {
+  if (b?.schema !== 1 || !(stableVersion(b.version) || (allowLocal && localVersion(b.version))) || b.bridgeProtocol !== 1 || !stableVersion(b.minAppVersion) || !Array.isArray(b.files) || b.files.length !== PLUGIN_FILES.length || (expected && (b.version !== expected.version || b.bridgeProtocol !== expected.bridgeProtocol || b.minAppVersion !== expected.minAppVersion))) throw new Error('插件包版本或兼容性校验失败。');
   const files = new Map(); let bytes = 0;
   for (const f of b.files) {
     if (!PLUGIN_FILES.includes(f.path) || files.has(f.path) || typeof f.data !== 'string' || f.data.length > 4 * 1024 ** 2 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(f.data)) throw new Error('插件包文件路径或内容无效。');

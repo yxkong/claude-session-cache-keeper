@@ -13,6 +13,8 @@ export class BridgeRepository {
   request(payload){const seq=++this.seq;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{this.pending.delete(seq);reject(new Error('Rust contract request timed out'));},10000);this.pending.set(seq,{resolve,reject,timer});this.child.stdin.write(JSON.stringify({...payload,seq})+'\n');});}
   async refresh(){const r=await this.request({method:'refresh'});this.warnings=r.warnings;return r.rows;}
   save(id,control){return this.request({method:'save',id,control});}
+  modelRules(){return this.request({method:'modelRules'});}
+  saveModelRules(rules){return this.request({method:'saveModelRules',rules});}
   stopAll({legacyOnly=false}={}){return this.request({method:'stopAll',legacyOnly});}
   async close(){this.child.stdin.end();this.lines.close();if(this.child.exitCode===null)await new Promise(resolve=>this.child.once('exit',resolve));}
 }

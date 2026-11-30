@@ -5,6 +5,7 @@ const request=(command,args)=>invoke(command,args).catch(error=>{throw error ins
 window.cacheKeeper ??= Object.freeze({
   state: () => request('keeper_state'),
   save: (id, control) => request('keeper_save', { id, control }),
+  saveModelRules: rules => request('keeper_model_rules', { rules }),
   install: () => request('keeper_install'),
   stopAll: () => request('keeper_stop_all'),
   copyReload: () => request('keeper_copy_reload'),

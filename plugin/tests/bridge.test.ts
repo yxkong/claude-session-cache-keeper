@@ -8,16 +8,20 @@ function world(on: On, gate?: () => Promise<void>, environment: Record<string, s
   const files = new Map<string, string>()
   const forks: unknown[] = []
   let sessionID = 'S1'
+  let sessionModel = usage.model
+  let rulesRead: (() => Promise<void>) | undefined
   let wrote: ((s: any) => void) | undefined
+  let configRows: any[] = [], configError = false
+  on('config.list', () => { if (configError) throw new Error('Configuration unavailable'); return { value: configRows } })
   on('env.get', ($, e) => ({ value: environment[e.name] }))
-  on('fs.read', ($, e) => { if (!files.has(e.path)) throw new Error('ENOENT'); return { value: files.get(e.path) } })
+  on('fs.read', async ($, e) => { if (e.path === '/bridge/model-rules.json') await rulesRead?.(); if (!files.has(e.path)) throw new Error('ENOENT'); return { value: files.get(e.path) } })
   on('fs.write', ($, e) => { files.set(e.path, e.text); if (e.path.includes('/sessions/')) wrote?.(JSON.parse(e.text)); return { value: undefined } })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.end', ($, e) => ({ sessionId: e.sessionId }))
   on('classic.SessionStart', () => ({}))
   on('session.id', () => ({ value: sessionID }))
   on('session.cwd', () => ({ value: '/work/project' }))
-  on('session.model', () => ({ value: usage.model }))
+  on('session.model', () => ({ value: sessionModel }))
   on('session.messages', () => ({ value: [{ role: 'user', text: '测试项目会话', toolUses: [] }] }))
   on('command.register', () => ({ value: { command: 'cache-keeper' } }))
   on('turn.complete', ($, e) => ({ text: e.answer }))
@@ -39,7 +43,8 @@ function world(on: On, gate?: () => Promise<void>, environment: Record<string, s
     const s = snapshot()
     files.set(`/bridge/controls/${s.id}.json`, JSON.stringify({ schema: 1, id: s.id, revision: String(Math.random()), enabled, policy: { minSeconds: 260, maxSeconds: 280, maxAttempts: 6, minCachedTokens: 0, ...extra } }))
   }
-  return { files, forks, snapshot, control, switchTo: (id: string) => { sessionID = id }, onSnapshot: (fn: (s: any) => void) => { wrote = fn } }
+  const models = (...models: string[]) => files.set('/bridge/model-rules.json', JSON.stringify({ schema: 1, models }))
+  return { files, forks, snapshot, control, models, setConfig: (rows: any[], fail = false) => { configRows = rows; configError = fail }, onRulesRead: (fn: () => Promise<void>) => { rulesRead = fn }, setModel: (model: string) => { sessionModel = model }, switchTo: (id: string) => { sessionID = id }, onSnapshot: (fn: (s: any) => void) => { wrote = fn } }
 }
 const turn = { answer: 'done', durationMs: 0, isAborted: false, reason: 'answer' as const, turnId: 'T1', usage }
 async function complete($: EngineInterface, input: TurnCompleteInput = turn) {
@@ -59,10 +64,38 @@ test('publishes a selectable session, but absent controls never send a request',
   await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
   expect(w.snapshot().enabled).toBe(false)
   expect(w.snapshot().sessionId).toBe('S1')
-  expect(w.snapshot().pluginVersion).toBe('0.2.2')
+  expect(/^\d+\.\d+\.\d+(?:-local\.\d+)?$/.test(w.snapshot().pluginVersion)).toBe(true)
   expect(w.snapshot().bridgeProtocol).toBe(1)
   await complete($)
   await clock.advance(600_000)
+  expect(w.forks.length).toBe(0)
+})
+test('model choices export only the model row and refresh without a model request', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.setConfig([{ key: 'token', kind: 'text', value: 'SYNTHETIC-SECRET' }, { key: 'model', kind: 'choice', options: ['opus', 'provider/custom-model', 'opus', 'bad model'] }])
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  expect(w.snapshot().modelOptions).toEqual(['opus', 'provider/custom-model'])
+  expect(w.snapshot().configuredModel).toBe(usage.model)
+  expect(w.snapshot().modelOptionsStatus).toBe('available')
+  expect(JSON.stringify(w.snapshot()).includes('SYNTHETIC-SECRET')).toBe(false)
+  w.setConfig([{ key: 'model', kind: 'choice', options: ['new-model'] }])
+  await clock.advance(32_000)
+  expect(w.snapshot().modelOptions).toEqual(['new-model'])
+  w.setConfig([], true); await clock.advance(32_000)
+  expect(w.snapshot().modelOptions).toEqual([])
+  expect(w.snapshot().modelOptionsStatus).toBe('unavailable')
+  expect(w.forks.length).toBe(0)
+})
+test('an explicitly selected configured alias still matches after a resolved request model arrives', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.setModel('sonnet'); w.models('sonnet')
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  await complete($); await clock.advance(2000)
+  expect(w.snapshot().model).toBe(usage.model)
+  expect(w.snapshot().configuredModel).toBe('sonnet')
+  expect(w.snapshot().enabled).toBe(true)
+  w.control(false); await clock.advance(2000)
+  expect(w.snapshot().enabled).toBe(false)
   expect(w.forks.length).toBe(0)
 })
 test('only a matching explicit control enables forks and off cancels future work', async ($, on) => {
@@ -306,5 +339,217 @@ test('Windows USERPROFILE connects to the shared home-directory bridge', async (
   // A non-Windows test host canonicalizes drive-letter paths beneath its cwd.
   // This verifies the intended Windows suffix, not native Windows execution.
   expect([...w.files.keys()].join('\n')).toContain('C:/Users/Synthetic User/.cache-keeper/sessions/')
+  expect(w.snapshot().enabled).toBe(false)
+})
+
+
+test('exact model rules opt in without a control and never probe an unknown cache', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.models(usage.model)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  expect(w.snapshot().enabled).toBe(true)
+  expect(w.snapshot().autoEnabled).toBe(true)
+  expect(w.snapshot().capabilities.autoModelRules).toBe(true)
+  await clock.advance(282_000)
+  expect(w.forks.length).toBe(0)
+  await complete($)
+  await clock.advance(282_000)
+  expect(w.forks.length).toBe(1)
+  expect(w.snapshot().attempts).toBe(1)
+  await clock.advance(6 * 282_000)
+  expect(w.forks.length).toBe(6)
+  expect(w.snapshot().phase).toBe('limit')
+})
+
+test('rules apply live, match custom IDs exactly and stop when removed', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.setModel('provider/custom-model')
+  w.models('provider/custom-model-extra', 'PROVIDER/CUSTOM-MODEL')
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  await clock.advance(2000)
+  expect(w.snapshot().enabled).toBe(false)
+  w.models('provider/custom-model')
+  await clock.advance(2000)
+  expect(w.snapshot().enabled).toBe(true)
+  w.models()
+  await clock.advance(2000)
+  expect(w.snapshot().enabled).toBe(false)
+  expect(w.forks.length).toBe(0)
+})
+
+test('manual controls override model rules and normal turns never undo an explicit stop', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.models(usage.model)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  w.control(false)
+  await clock.advance(2000)
+  await complete($)
+  await clock.advance(282_000)
+  expect(w.snapshot().enabled).toBe(false)
+  expect(w.forks.length).toBe(0)
+  w.control(true)
+  w.models()
+  await complete($)
+  await clock.advance(282_000)
+  expect(w.snapshot().autoEnabled).toBe(false)
+  expect(w.forks.length).toBe(1)
+})
+
+test('command off and an aborted turn prevent automatic reactivation until explicit enable', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.models(usage.model)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'cache-keeper', args: 'off' })
+  expect(w.snapshot().enabled).toBe(false)
+  await complete($)
+  await clock.advance(282_000)
+  expect(w.snapshot().enabled).toBe(false)
+  expect(w.forks.length).toBe(0)
+  w.control(true)
+  await complete($, { ...turn, reason: 'aborted', isAborted: true })
+  await complete($)
+  await clock.advance(282_000)
+  expect(w.snapshot().enabled).toBe(false)
+  expect(w.forks.length).toBe(0)
+})
+
+test('malformed rules or controls fail closed even for a matching model', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.files.set('/bridge/model-rules.json', '{')
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  expect(w.snapshot().enabled).toBe(false)
+  w.files.set('/bridge/model-rules.json', JSON.stringify({ schema: 1, models: [usage.model, 42] }))
+  await clock.advance(2000)
+  expect(w.snapshot().enabled).toBe(false)
+  w.models(usage.model)
+  w.files.set(`/bridge/controls/${w.snapshot().id}.json`, '{')
+  await complete($)
+  await clock.advance(282_000)
+  expect(w.snapshot().enabled).toBe(false)
+  expect(w.forks.length).toBe(0)
+})
+
+test('an idle model switch invalidates old cache even when both models are allowed', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.models(usage.model, 'provider/custom-model')
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  await complete($)
+  expect(w.snapshot().cacheTokens).toBeGreaterThan(0)
+  w.setModel('provider/custom-model')
+  await clock.advance(282_000)
+  expect(w.snapshot().enabled).toBe(true)
+  expect(w.snapshot().cacheTokens).toBe(0)
+  expect(w.forks.length).toBe(0)
+  await $.turn.start({ turnId: 'custom-turn' })
+  for await (const chunk of $.turn.step({ turnId: 'custom-turn', index: 0, model: 'provider/custom-model', messageCount: 2 })) void chunk
+  await $.turn.complete({ ...turn, turnId: 'custom-turn' })
+  await clock.advance(282_000)
+  expect(w.forks.length).toBe(1)
+  w.setModel('other-model')
+  await clock.advance(2000)
+  expect(w.snapshot().enabled).toBe(false)
+})
+
+test('a changed model immediately before an API send cancels the old cached attempt', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.models(usage.model, 'other-model')
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  await complete($)
+  w.onSnapshot(s => { if (s.inFlight) w.setModel('other-model') })
+  await clock.advance(282_000)
+  expect(w.forks.length).toBe(0)
+  expect(w.snapshot().cacheTokens).toBe(0)
+})
+
+test('a new connection reapplies model rules without inheriting cache or a prior manual stop', guarded, async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.models(usage.model)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  w.control(false)
+  await clock.advance(2000)
+  await $.session.end({ reason: 'clear', sessionId: 'S1', resume: { id: 'S1' } })
+  w.switchTo('S2')
+  await clock.advance(4000)
+  expect(w.snapshot().sessionId).toBe('S2')
+  expect(w.snapshot().enabled).toBe(true)
+  expect(w.snapshot().cacheTokens).toBe(0)
+  await clock.advance(282_000)
+  expect(w.forks.length).toBe(0)
+})
+
+test('a pending automatic rule read cannot override a later command stop', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.models(usage.model)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  let entered!: () => void, release!: () => void
+  const reading = new Promise<void>(resolve => { entered = resolve })
+  const held = new Promise<void>(resolve => { release = resolve })
+  w.onRulesRead(async () => { entered(); await held })
+  const advanced = clock.advance(2000)
+  await reading
+  await $.command.run({ command: 'cache-keeper', args: 'off' })
+  release()
+  await advanced
+  await complete($)
+  await clock.advance(282_000)
+  expect(w.snapshot().enabled).toBe(false)
+  expect(w.forks.length).toBe(0)
+})
+
+test('resolved request model IDs stay matched when the session reports an unchanged alias', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.setModel('custom-alias')
+  w.models(usage.model)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  expect(w.snapshot().enabled).toBe(false)
+  await $.turn.start({ turnId: 'resolved' })
+  for await (const chunk of $.turn.step({ turnId: 'resolved', index: 0, model: usage.model, messageCount: 2 })) void chunk
+  await $.turn.complete({ ...turn, turnId: 'resolved' })
+  await clock.advance(282_000)
+  expect(w.snapshot().enabled).toBe(true)
+  expect(w.snapshot().model).toBe(usage.model)
+  expect(w.forks.length).toBe(1)
+})
+
+test('a delayed rule read never transfers a completed turn cache into a new connection', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  w.models(usage.model)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  await $.turn.start({ turnId: 'old-delayed' })
+  let entered!: () => void, release!: () => void
+  const reading = new Promise<void>(resolve => { entered = resolve })
+  const held = new Promise<void>(resolve => { release = resolve })
+  let first = true
+  w.onRulesRead(async () => { if (first) { first = false; entered(); await held } })
+  const completion = $.turn.complete({ ...turn, turnId: 'old-delayed' })
+  await reading
+  w.switchTo('S2')
+  await clock.advance(2000)
+  release()
+  await completion
+  expect(w.snapshot().sessionId).toBe('S2')
+  expect(w.snapshot().cacheTokens).toBe(0)
+  await clock.advance(282_000)
+  expect(w.forks.length).toBe(0)
+})
+
+test('persistent automatic policy applies custom budgets without replenishing them on polling or edits', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  const rules = { schema: 1, models: [usage.model], policy: { minSeconds: 30, maxSeconds: 30, maxAttempts: 2, minCachedTokens: 1000 } }
+  w.files.set('/bridge/model-rules.json', JSON.stringify(rules))
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  expect(w.snapshot().policy.maxAttempts).toBe(2)
+  await complete($)
+  await clock.advance(120_000)
+  expect(w.forks.length).toBe(2)
+  expect(w.snapshot().phase).toBe('limit')
+  rules.policy.maxAttempts = 4
+  w.files.set('/bridge/model-rules.json', JSON.stringify(rules))
+  await clock.advance(120_000)
+  expect(w.forks.length).toBe(4)
+  expect(w.snapshot().attempts).toBe(4)
+  rules.policy.maxAttempts = 0
+  w.files.set('/bridge/model-rules.json', JSON.stringify(rules))
+  await clock.advance(2000)
   expect(w.snapshot().enabled).toBe(false)
 })

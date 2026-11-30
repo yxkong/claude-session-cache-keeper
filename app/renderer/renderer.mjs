@@ -1,4 +1,4 @@
-import { defaults, validatePolicy } from '../core/contracts.mjs';
+import { defaults, validatePolicy, validateModelRules, validModelID } from '../core/contracts.mjs';
 import product from '../core/product.json';
 import releaseConfig from '../../release-config.json';
 const api = window.cacheKeeper;
@@ -18,6 +18,11 @@ let sessions = [], selected = null, editing = null, busy = false, installing = f
 let listSignature='';
 let updateState=null, updateBusy=false, demo=false;
 let guideStep=0, guideAutoChecked=false, guideSeen=false, guideSaving=false;
+let modelRules = { schema: 1, models: [] }, modelsBusy = false;
+let selectedModels = new Set(), modelChoicesSignature = '';
+let modelCatalog = { models: [], source: 'unavailable' };
+const modelLabel = id => modelCatalog.models.find(m => m.id === id)?.label || id;
+const describeModel = id => modelLabel(id) === id ? id : `${modelLabel(id)} (${id})`;
 const drafts = new Map();
 const fields = ['minimum', 'maximum', 'maximum-attempts', 'token-threshold'];
 function tell(message, error = false) {
@@ -66,7 +71,8 @@ function renderDetail() {
     editing = s.id; const draft = drafts.get(s.id) || s.policy;
     for (const [id, value] of [['minimum', draft.minSeconds], ['maximum', draft.maxSeconds], ['maximum-attempts', draft.maxAttempts], ['token-threshold', draft.minCachedTokens]]) $(id).value = String(value);
   }
-  $('session-title').textContent = s.title; $('project').textContent = s.project; $('model').textContent = s.model;
+  $('session-title').textContent = s.title; $('project').textContent = s.project;
+  $('model').textContent = s.configuredModel && s.configuredModel !== s.model ? `会话模型 ${describeModel(s.configuredModel)} · 最近请求 ${describeModel(s.model)}` : `会话模型 ${describeModel(s.model) || '尚未获取'}`;
   $('executor').textContent = `执行器 ${s.pluginVersion || '旧版，未报告版本'}`; $('session-id').textContent = `ID ${s.sessionId.slice(0, 8)}`;
   $('phase').textContent = currentPhase(s); $('phase').className = 'phase' + (s.online ? s.busy ? ' blue' : s.enabled && s.current ? (['scheduled', 'sending'].includes(s.phase) ? ' green' : ' orange') : '' : '');
   const note = !s.online ? '这条连接已离线。会话重新连接后会生成新的连接，默认关闭保活。'
@@ -75,7 +81,7 @@ function renderDetail() {
     : s.pending ? '设置已发送，等待会话执行器确认。'
     : s.enabled ? phaseNotes[s.phase] || '只管理这条会话。下一次正常工作请求会重新开始本轮计数。'
     : '本条会话保活已关闭。应用设置并开启后，才会在有效缓存窗口内安排续热。';
-  $('context-note').textContent = note; $('context-note').className = 'context-note' + (s.online && (!s.current || (s.enabled && !s.busy && !s.pending && ['expired', 'miss', 'error'].includes(s.phase))) ? ' warning' : '');
+  $('context-note').textContent = (s.autoEnabled && !s.pending ? '已按模型规则自动开启。' : '') + note; $('context-note').className = 'context-note' + (s.online && (!s.current || (s.enabled && !s.busy && !s.pending && ['expired', 'miss', 'error'].includes(s.phase))) ? ' warning' : '');
   $('attempts').textContent = `${s.attempts} / ${s.policy.maxAttempts}`;
   $('countdown').textContent = s.enabled && s.phase === 'scheduled' ? `${Math.max(0, Math.ceil((s.nextAt - Date.now()) / 1000))} 秒后` : '—';
   $('last-result').textContent = s.lastHit === true ? '最近一次续热命中缓存' : s.lastHit === false ? '最近一次未命中，已停止' : '本轮尚无续热结果';
@@ -94,6 +100,11 @@ function render() { renderList(); renderDetail(); }
 async function refresh() {
   try {
     const state = await api.state(); sessions = state.sessions;
+    modelRules = state.modelRules || { schema: 1, models: [] };
+    modelCatalog = state.modelCatalog || { models: [], source: 'unavailable' };
+    const c = state.connector || {}, stale = sessions.filter(s => s.online && s.capabilities?.autoModelPolicy !== true).length;
+    $('connector-status').textContent = c.demo ? '演示模式 · 仅操作隔离数据' : c.error ? `连接插件检查失败：${c.error}` : `连接插件：${c.installedVersion ? `已安装 ${c.installedVersion}${c.enabled ? '' : '（未启用）'}` : '尚未安装'} · 应用内置 ${c.bundledVersion || state.executorVersion || '—'}${stale ? ` · ${stale} 条在线连接待重载（任务结束后使用 /reload-plugins）` : ''}`;
+    $('connector-status').className = 'connector-status' + (!c.demo && (c.error || !c.enabled || stale || c.installedVersion !== c.bundledVersion) ? ' warning' : '');
     demo=Boolean(state.demo); if(state.updates){updateState=state.updates;renderUpdates();}
     if (!selected || !sessions.some(s => s.id === selected)) selected = sessions.find(s => s.online)?.id || sessions[0]?.id || null;
     document.body.classList.toggle('mac', state.platform === 'darwin');
@@ -105,7 +116,7 @@ async function refresh() {
     if(state.guideSeen===true)guideSeen=true;
     if(!guideAutoChecked){guideAutoChecked=true;if(state.guideSeen===false)showGuide();}
     if (state.warnings?.length) tell(state.warnings.join('；'), true);
-    render();
+    render(); if ($('models-dialog').open) renderModelChoices();
     await api.ready?.();
   } catch (e) { tell(e.message, true); }
 }
@@ -133,9 +144,77 @@ $('install').addEventListener('click', install); $('empty-install').addEventList
 async function copyReload(){try{await api.copyReload();tell('已复制 /reload-plugins，请在需要连接的 Claude Code 会话中粘贴发送。');}catch(e){tell(e.message,true);}}
 $('copy-reload').addEventListener('click',copyReload);
 $('docs').addEventListener('click',showGuide);
+function readModels() { return { schema: 1, models: [...new Set([...selectedModels, ...$('models-input').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean)])], policy: { minSeconds: $('models-minimum').valueAsNumber, maxSeconds: $('models-maximum').valueAsNumber, maxAttempts: $('models-attempts').valueAsNumber, minCachedTokens: $('models-threshold').valueAsNumber } }; }
+function renderModelChoices() {
+  const choices = new Map();
+  const add = (id, source) => {
+    if (!validModelID(id)) return;
+    if (!choices.has(id)) choices.set(id, new Set());
+    if (source) choices.get(id).add(source);
+  };
+  const live = sessions.filter(s => s.online);
+  for (const m of modelCatalog.models) add(m.id, 'Claude Desktop 本机配置');
+  for (const s of live) { add(s.configuredModel || s.model, '会话正在使用'); if (s.configuredModel && s.model !== s.configuredModel) add(s.model, '最近请求使用'); }
+  if (!modelCatalog.models.length) for (const s of live) for (const id of s.modelOptions || []) add(id, 'Claude Code 配置选项');
+  for (const s of sessions.filter(s => !s.online)) for (const id of [s.configuredModel || s.model, s.model]) if (!choices.has(id)) add(id, '离线会话使用过');
+  for (const id of [...selectedModels, ...modelRules.models]) add(id, choices.has(id) ? '' : '已保存');
+  const entries = [...choices].map(([id, sources]) => [id, modelLabel(id), [...sources].join(' · ')]);
+  const signature = JSON.stringify([entries, [...selectedModels], modelsBusy]);
+  if (signature !== modelChoicesSignature) {
+    modelChoicesSignature = signature;
+    const focused = document.activeElement?.dataset?.modelId;
+    const fragment = document.createDocumentFragment();
+    for (const [id, display, source] of entries) {
+      const label = document.createElement('label'); label.className = 'model-choice';
+      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.dataset.modelId = id; checkbox.checked = selectedModels.has(id); checkbox.disabled = modelsBusy;
+      const description = document.createElement('span'), name = document.createElement('strong'), hint = document.createElement('small'); name.textContent = display; hint.textContent = `${display !== id ? id + ' · ' : ''}${source}`; description.append(name, hint); label.append(checkbox, description);
+      checkbox.addEventListener('change', () => { if (checkbox.checked) selectedModels.add(id); else selectedModels.delete(id); validateModels(); }); fragment.append(label);
+    }
+    if (!entries.length) { const empty = document.createElement('p'); empty.className = 'models-description'; empty.textContent = '尚未发现模型。连接 Claude 会话后自动显示，也可手动添加。'; fragment.append(empty); }
+    $('models-choices').replaceChildren(fragment);
+    if (focused) [...$('models-choices').querySelectorAll('input')].find(input => input.dataset.modelId === focused)?.focus({ preventScroll: true });
+  }
+  const hasOptions = live.some(s => s.modelOptionsStatus === 'available' && s.modelOptions?.length);
+  $('models-source').textContent = modelCatalog.models.length ? `已读取 Claude Desktop 本机模型配置（${modelCatalog.models.length} 项），并合并会话使用过的模型。` : modelCatalog.error || (hasOptions ? '已同步 Claude Code 配置中的选项，并合并会话使用过的模型。' : live.length ? '当前 Claude 未提供完整可选列表，先显示会话使用过的模型。' : '没有在线 Claude 连接，显示本机记录的模型。');
+  $('models-selection-count').textContent = `已选 ${readModels().models.length} 个模型`;
+}
+function validateModels() {
+  const valid = validateModelRules(readModels());
+  $('models-save').disabled = modelsBusy || !valid;
+  $('models-selection-count').textContent = `已选 ${readModels().models.length} 个模型`;
+  $('models-message').textContent = valid ? '' : '模型 ID 不能包含空白字符且不超过 256 字符；间隔须为 30～280 秒、最短不大于最长，次数须为正整数，token 门槛须为 0～1000 万的整数。';
+  return valid;
+}
+$('model-rules').addEventListener('click', () => {
+  selectedModels = new Set(modelRules.models); $('models-input').value = ''; $('models-manual').open = false;
+  const p = modelRules.policy || defaults;
+  for (const [id, value] of [['models-minimum', p.minSeconds], ['models-maximum', p.maxSeconds], ['models-attempts', p.maxAttempts], ['models-threshold', p.minCachedTokens]]) $(id).value = String(value);
+  const old = sessions.filter(s => s.online && s.capabilities?.autoModelPolicy !== true).length;
+  $('models-compatibility').textContent = old ? `${old} 条在线连接尚未加载新版能力。安装版本见主界面；已更新插件后，请在任务结束后重载对应会话。` : '连接插件会持续读取规则，桌面窗口关闭后仍可生效。';
+  renderModelChoices(); validateModels(); const dialog = $('models-dialog');
+  if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
+});
+$('models-close').addEventListener('click', () => { const dialog = $('models-dialog'); if (dialog.close) dialog.close(); else dialog.removeAttribute('open'); });
+$('models-input').addEventListener('input', validateModels);
+for (const id of ['models-minimum', 'models-maximum', 'models-attempts', 'models-threshold']) $(id).addEventListener('input', validateModels);
+$('models-clear').addEventListener('click', () => {
+  selectedModels.clear(); $('models-input').value = ''; renderModelChoices(); validateModels();
+});
+$('models-form').addEventListener('submit', async event => {
+  event.preventDefault(); if (modelsBusy || !validateModels()) return;
+  const rules = readModels(); modelsBusy = true;
+  for (const input of $('models-form').querySelectorAll('input, textarea, button')) input.disabled = true;
+  try {
+    await api.saveModelRules(rules); await refresh();
+    selectedModels = new Set(modelRules.models); $('models-input').value = ''; $('models-manual').open = false;
+    $('models-message').textContent = modelRules.models.length ? `已保存 ${modelRules.models.length} 个模型。支持规则的连接将自动应用，手动开关优先。` : '已关闭模型自动保活；手动开启的会话不受影响。';
+  } catch (error) { $('models-message').textContent = error.message; }
+  finally { modelsBusy = false; for (const input of $('models-form').querySelectorAll('input, textarea, button')) input.disabled = false; renderModelChoices(); $('models-save').disabled = !validateModelRules(readModels()); }
+});
 function renderUpdates() {
   const u=updateState || {}, a=u.app || {}, p=u.plugin || {};
   const pending=updateBusy || ['checking','downloading-app','downloading-plugin','installing-plugin','installing-app'].includes(u.phase);
+  $('updates').textContent=(a.ready||p.ready) ? '安装更新' : '检查更新';
   $('updates-source').textContent=u.repository ? `github.com/${u.repository}` : 'GitHub Release';
   $('app-update-version').textContent=`当前 ${a.current || '—'}${a.latest ? ` · 最新 ${a.latest}` : ''}${a.latest && !a.available ? ' · 已是最新或更高版本' : ''}`;
   $('plugin-update-version').textContent=`${p.current ? `已安装 ${p.current}` : 'current' in p ? '未安装或无法读取' : '尚未检查安装状态'} · 内置 ${p.bundled || '—'}${p.latest ? ` · 最新 ${p.latest}` : ''}`;
@@ -149,7 +228,7 @@ function renderUpdates() {
   $('update-check').disabled=pending;
   $('update-progress').hidden=!u.phase?.startsWith('downloading-');$('update-progress').value=u.progress || 0;
   $('update-cancel').hidden=!u.phase?.startsWith('downloading-');
-  $('updates-message').textContent=u.message || '按需检查，下载后由你决定何时安装。';
+  $('updates-message').textContent=u.message || '自动检查并下载更新，由你决定何时安装。';
   $('updates-message').className=u.phase==='error' ? 'update-error' : 'update-muted';
   $('release-notes').hidden=!u.notes;$('release-notes-text').textContent=u.notes || '';
 }

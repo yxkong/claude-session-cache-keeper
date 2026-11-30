@@ -1,12 +1,14 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { fresh, configure, mainStarted, mainAnswered, mainFinished, due, beginAttempt, finishAttempt, validatePolicy } from './policy'
-import type { State, Usage } from './policy'
+import { defaults, fresh, configure, mainStarted, mainAnswered, mainFinished, due, beginAttempt, finishAttempt, validatePolicy, validateModelRules } from './policy'
+import type { State, Usage, Policy } from './policy'
 
 type Runtime = {
-  state: State; root: string; id: string; sessionId: string; project: string; model: string;
+  state: State; root: string; id: string; sessionId: string; project: string; model: string; sessionModel: string;
   title: string; surface: string | null; revision: string; ended: boolean; polling: boolean;
   timer: { cancel(): void } | null; writing: Promise<void>; hadStep: boolean; cacheInvalidated: boolean; turnId: string | null;
   reconnecting: boolean; binding: Promise<void> | null; generation: number;
+  automatic: boolean; autoStopped: boolean;
+  modelOptions: string[]; modelOptionsStatus: 'available' | 'unavailable'; modelOptionsAt: number;
 }
 const clean = (text: string) => text.replace(/[\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)
 const safe = (text: string) => text.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128)
@@ -14,27 +16,74 @@ const safe = (text: string) => text.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128
 async function publish($: EngineInterface, r: Runtime) {
   r.writing = r.writing.catch(() => {}).then(async () => {
     await $.fs.write(`${r.root}/sessions/${r.id}.json`, JSON.stringify({
-      schema: 1, bridgeProtocol: 1, capabilities: { customAttemptBudget: true }, pluginVersion: '0.2.2', id: r.id, sessionId: r.sessionId, project: r.project, model: r.model,
+      schema: 1, bridgeProtocol: 1, capabilities: { customAttemptBudget: true, autoModelRules: true, autoModelPolicy: true, modelOptions: true }, pluginVersion: '0.3.0', id: r.id, sessionId: r.sessionId, project: r.project, model: r.model,
+      configuredModel: r.sessionModel, modelOptions: r.modelOptions, modelOptionsStatus: r.modelOptionsStatus,
       title: r.title, surface: r.surface, heartbeat: await $.clock.now(), active: !r.ended,
-      controlRevision: r.revision, ...r.state,
+      controlRevision: r.revision, autoEnabled: r.automatic && r.state.enabled, ...r.state,
     }))
   })
   return r.writing
 }
-async function readControl($: EngineInterface, r: Runtime, now: number) {
-  let control: any
-  try { control = JSON.parse(await $.fs.read(`${r.root}/controls/${r.id}.json`)) }
-  catch {
-    if (r.state.enabled) configure(r.state, r.state.policy, false, now, Math.random)
+async function readModelOptions($: EngineInterface, r: Runtime, now: number) {
+  if (r.modelOptionsAt && now < r.modelOptionsAt + 30_000) return
+  r.modelOptionsAt = now
+  const generation = r.generation
+  let models: string[] = []
+  try {
+    // Only export the model row, never other configuration values or credentials.
+    const row = (await $.config.list()).find(row => row.key === 'model')
+    if (row?.kind === 'choice' && Array.isArray(row.options)) {
+      models = [...new Set(row.options.filter(id => typeof id === 'string' && id.length > 0 && id.length <= 256 && !/\s|[\x00-\x1f\x7f]/.test(id)))].slice(0, 100)
+    }
+  } catch { /* Some hosts do not expose model choices; session IDs remain usable. */ }
+  if (generation !== r.generation || r.ended) return
+  r.modelOptions = models; r.modelOptionsStatus = models.length ? 'available' : 'unavailable'
+}
+function setModel(r: Runtime, model: string) {
+  if (model === r.model) return
+  r.model = model
+  // A cache observed for one model cannot authorize a fork on another model.
+  r.state.epoch++; r.state.lastCacheAt = 0; r.state.cacheTokens = 0; r.state.nextAt = 0
+  r.cacheInvalidated = true
+}
+async function readControl($: EngineInterface, r: Runtime, now: number, requestModel?: string) {
+  const state = r.state, epoch = state.epoch
+  const model = await $.session.model()
+  if (r.state !== state || state.epoch !== epoch || r.ended) return
+  if (model !== r.sessionModel) { r.sessionModel = model; setModel(r, model) }
+  if (requestModel) setModel(r, requestModel)
+  const controlEpoch = state.epoch
+  const current = () => r.state === state && state.epoch === controlEpoch && !r.ended
+  let text: string | undefined
+  try { text = await $.fs.read(`${r.root}/controls/${r.id}.json`) } catch { /* An unseen control may be absent. */ }
+  if (!current()) return
+  if (text === undefined) {
+    // Missing/invalid rules fail closed. An explicit stop lasts for this connection.
+    let enabled = false
+    let policy = state.policy
+    if (!r.autoStopped && !r.revision) {
+      try {
+        const rules = JSON.parse(await $.fs.read(`${r.root}/model-rules.json`))
+        enabled = !r.autoStopped && !r.revision && validateModelRules(rules) && (rules.models.includes(r.model) || rules.models.includes(r.sessionModel))
+        if (enabled) policy = rules.policy || defaults
+      } catch { /* No rules means default off. */ }
+    }
+    if (!current()) return
+    r.automatic = enabled
+    const changed = (Object.keys(defaults) as (keyof Policy)[]).some(key => policy[key] !== state.policy[key])
+    if (enabled !== state.enabled || (enabled && changed)) configure(state, policy, enabled, now, Math.random)
     return
   }
+  let control: any
+  try { control = JSON.parse(text) } catch { /* Malformed controls must never fall through to automatic activation. */ }
   if (control?.schema !== 1 || control.id !== r.id || typeof control.revision !== 'string'
     || typeof control.enabled !== 'boolean' || !validatePolicy(control.policy)) {
+    r.automatic = false
     configure(r.state, r.state.policy, false, now, Math.random)
     return
   }
   if (control.revision === r.revision) return
-  r.revision = control.revision
+  r.revision = control.revision; r.automatic = false; r.autoStopped = false
   configure(r.state, control.policy, control.enabled, now, Math.random)
 }
 async function runAttempt($: EngineInterface, r: Runtime, at: number) {
@@ -48,6 +97,7 @@ async function runAttempt($: EngineInterface, r: Runtime, at: number) {
     await publish($, r)
     if (!await ensureSession($, r) || r.state !== state) { state.inFlight = false; return }
     await readControl($, r, await $.clock.now())
+    if (!await ensureSession($, r)) { state.inFlight = false; return }
     sentAt = await $.clock.now()
     if (r.state !== state || epoch !== state.epoch || !state.enabled || state.busy || r.ended
       || sentAt >= state.lastCacheAt + 285_000) { state.inFlight = false; return }
@@ -65,6 +115,7 @@ async function tick($: EngineInterface, r: Runtime) {
     if (!await ensureSession($, r)) return
     const now = await $.clock.now()
     await readControl($, r, now)
+    await readModelOptions($, r, now)
     const send = due(r.state, now)
     await publish($, r)
     if (send && !r.state.inFlight) void runAttempt($, r, now)
@@ -90,9 +141,13 @@ async function bind($: EngineInterface, r: Runtime, surface: string | null) {
   if (generation !== r.generation) return
   r.timer?.cancel()
   r.state = fresh(); r.ended = false; r.reconnecting = false; r.revision = ''; r.hadStep = false; r.cacheInvalidated = false; r.turnId = null; r.surface = surface
-  r.sessionId = sessionId; r.project = project; r.model = model; r.root = root
+  r.automatic = false; r.autoStopped = false
+  r.sessionId = sessionId; r.project = project; r.model = model; r.sessionModel = model; r.root = root
+  r.modelOptions = []; r.modelOptionsStatus = 'unavailable'; r.modelOptionsAt = 0
   r.id = `${safe(sessionId)}-${now.toString(36)}-${Math.floor(Math.random() * 0x100000000).toString(36)}`
   r.title = clean(messages.find(m => m.role === 'user' && m.text.trim())?.text || r.project.split('/').pop() || r.sessionId)
+  await readControl($, r, now)
+  await readModelOptions($, r, now)
   await publish($, r)
   if (generation === r.generation && !r.ended) r.timer = $.clock.every(2000, () => { void tick($, r) })
 }
@@ -110,9 +165,10 @@ async function ensureSession($: EngineInterface, r: Runtime): Promise<boolean> {
 
 export const register: Register = on => {
   const r: Runtime = {
-    state: fresh(), root: '', id: '', sessionId: '', project: '', model: '', title: '', surface: null,
+    state: fresh(), root: '', id: '', sessionId: '', project: '', model: '', sessionModel: '', title: '', surface: null,
     revision: '', ended: false, polling: false, timer: null, writing: Promise.resolve(), hadStep: false, cacheInvalidated: false,
-    turnId: null, reconnecting: false, binding: null, generation: 0,
+    turnId: null, reconnecting: false, binding: null, generation: 0, automatic: false, autoStopped: false,
+    modelOptions: [], modelOptionsStatus: 'unavailable', modelOptionsAt: 0,
   }
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -123,6 +179,8 @@ export const register: Register = on => {
   on('command.run', { command: 'cache-keeper' }, async ($, e) => {
     await ensureSession($, r)
     if (e.args.trim() === 'off') {
+      r.autoStopped = true; r.automatic = false
+      r.state.epoch++
       configure(r.state, r.state.policy, false, await $.clock.now(), Math.random)
       await publish($, r)
     }
@@ -138,7 +196,11 @@ export const register: Register = on => {
     const main = !e.agentId && await ensureSession($, r) && r.turnId === e.turnId
     const state = r.state
     const at = await $.clock.now()
-    if (main) { r.hadStep = true; r.model = e.model; mainStarted(state, at) }
+    if (main) {
+      r.hadStep = true
+      await readControl($, r, at, e.model)
+      mainStarted(state, at)
+    }
     const epoch = state.epoch
     const result = yield* next(e)
     if (main && r.state === state && !r.ended && state.epoch === epoch) {
@@ -156,11 +218,16 @@ export const register: Register = on => {
     // the beginning of the response, never its completion, as the cache clock.
     if (!r.hadStep && !r.cacheInvalidated && e.usage) {
       const at = now - e.durationMs
-      mainStarted(r.state, at); mainAnswered(r.state, e.usage, at)
+      await readControl($, r, now, e.usage.model)
+      if (r.state !== state || r.turnId !== turnId || r.ended) return result
+      mainStarted(state, at); mainAnswered(state, e.usage, at)
     }
     r.hadStep = false; r.turnId = null
     mainFinished(r.state, now, Math.random)
-    if (e.isAborted) configure(r.state, r.state.policy, false, now, Math.random)
+    if (e.isAborted) {
+      r.autoStopped = true; r.automatic = false
+      configure(r.state, r.state.policy, false, now, Math.random)
+    }
     await publish($, r)
     return result
   })

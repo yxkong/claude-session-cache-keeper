@@ -58,6 +58,20 @@ pub fn current(s: &Value) -> bool {
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
             }))
 }
+pub fn valid_model_id(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| {
+        !s.is_empty()
+            && s.chars().count() <= 256
+            && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+    })
+}
+pub fn valid_model_rules(value: &Value) -> bool {
+    value["schema"] == 1
+        && value["models"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().all(valid_model_id))
+        && value.get("policy").is_none_or(valid_policy)
+}
 pub fn valid_snapshot(s: &Value, id: &str) -> bool {
     s["schema"] == 1
         && s["id"] == id
@@ -66,6 +80,13 @@ pub fn valid_snapshot(s: &Value, id: &str) -> bool {
         && ["title", "project", "model"]
             .iter()
             .all(|k| s[k].is_string())
+        && s.get("configuredModel").is_none_or(valid_model_id)
+        && s.get("modelOptions").is_none_or(|v| {
+            v.as_array()
+                .is_some_and(|ids| ids.len() <= 100 && ids.iter().all(valid_model_id))
+        })
+        && s.get("modelOptionsStatus")
+            .is_none_or(|v| v == "available" || v == "unavailable")
         && s["enabled"].is_boolean()
         && s["active"].is_boolean()
         && s["heartbeat"].is_number()
@@ -147,6 +168,39 @@ pub struct BridgeRepository {
     pub warnings: Vec<String>,
 }
 impl BridgeRepository {
+    pub fn model_rules(&self) -> Result<Value> {
+        let file = self.roots[0].join("model-rules.json");
+        if !file.exists() {
+            return Ok(json!({"schema":1,"models":[]}));
+        }
+        let rules = read_json(&file, 64_000)?;
+        if !valid_model_rules(&rules) {
+            return Err("模型自动保活配置无效，请重新保存。".into());
+        }
+        Ok(rules)
+    }
+    pub fn save_model_rules(&self, input: &Value) -> Result<Value> {
+        if !valid_model_rules(input) {
+            return Err("模型 ID 或自动保活参数无效。".into());
+        }
+        let mut seen = HashSet::new();
+        let ids: Vec<_> = input["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|id| seen.insert(id.as_str().unwrap()))
+            .cloned()
+            .collect();
+        let mut rules = json!({"schema":1,"models":ids});
+        if let Some(policy) = input.get("policy") {
+            rules["policy"] = policy.clone();
+        }
+        if rules.to_string().len() > 64_000 {
+            return Err("模型列表过大，请减少条目。".into());
+        }
+        atomic_json(&self.roots[0].join("model-rules.json"), &rules)?;
+        Ok(rules)
+    }
     pub fn new(roots: Vec<PathBuf>, transcripts: PathBuf) -> Self {
         Self {
             roots,
@@ -331,7 +385,9 @@ impl BridgeRepository {
     pub fn stop_all(&mut self, legacy_only: bool, at: u64) -> Result<()> {
         let mut errors = Vec::new();
         for s in self.refresh(at)? {
-            if s["enabled"] != true || (legacy_only && s["current"] == true) {
+            if (s["enabled"] != true && s["capabilities"]["autoModelRules"] != true)
+                || (legacy_only && s["current"] == true)
+            {
                 continue;
             }
             if let Err(e) = self.save(

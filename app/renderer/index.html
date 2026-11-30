@@ -9,7 +9,7 @@
 </head>
 <body>
   <header class="app-header" data-tauri-drag-region>
-    <div class="header-actions"><span class="live-badge"><i></i><span id="connection-count">正在读取会话</span></span><button id="updates" class="secondary">检查更新</button><button id="install" class="secondary">安装连接插件</button></div>
+    <div class="header-actions"><span class="live-badge"><i></i><span id="connection-count">正在读取会话</span></span><button id="model-rules" class="secondary">保活设置</button><button id="updates" class="secondary">检查更新</button><button id="install" class="secondary">安装连接插件</button></div>
   </header>
   <main>
     <aside class="sidebar">
@@ -21,7 +21,7 @@
       <div class="sidebar-foot status-legend" aria-label="会话连接状态说明" title="颜色表示连接与工作状态；保活结果见所选会话详情"><span><i class="session-dot working"></i>工作中</span><span><i class="session-dot online"></i>在线</span><span><i class="session-dot"></i>离线</span></div>
     </aside>
     <section class="workspace">
-      <div id="empty" class="empty-state"><img src="logo.png" alt=""><span class="eyebrow">READY WHEN YOU ARE</span><h2>先连接一条 Code 会话</h2><p>安装连接插件后，在需要管理的会话中重载插件。<br>每条连接默认关闭，由你决定何时开启。</p><button id="empty-install" class="primary">安装连接插件</button><button id="docs" class="text-button">CLI / Desktop 连接说明</button></div>
+      <div id="connector-status" class="connector-status" role="status">正在检查连接插件…</div><div id="empty" class="empty-state"><img src="logo.png" alt=""><span class="eyebrow">READY WHEN YOU ARE</span><h2>先连接一条 Code 会话</h2><p>安装连接插件后，在需要管理的会话中重载插件。<br>每条连接默认关闭，由你决定何时开启。</p><button id="empty-install" class="primary">安装连接插件</button><button id="docs" class="text-button">CLI / Desktop 连接说明</button></div>
       <div id="detail" hidden>
         <div class="session-heading"><div><h2 id="session-title"></h2><p id="project" class="project"></p></div><div class="session-actions"><span id="phase" class="phase"></span><button id="toggle" type="button" class="primary">应用设置并开启</button></div></div>
         <div class="session-meta"><span id="model"></span><span id="executor"></span><span id="session-id"></span></div>
@@ -84,6 +84,30 @@
     <p class="support-muted about-privacy">本机运行，不保存 API Key。续热沿用原会话的 API 配置并产生费用。<br>独立开源工具，与 Claude / Anthropic 官方无关联。</p>
     <p id="about-feedback" class="support-feedback" role="status"></p>
     <div class="support-footer"><span class="support-muted">by <button id="about-author" class="text-button">yxkong</button> · MIT 开源</span><div><button id="about-help" class="text-button">查看使用引导</button><button id="about-updates" class="secondary">检查更新</button></div></div>
+  </dialog>
+  <dialog id="models-dialog" aria-labelledby="models-title">
+    <div class="update-heading"><h2 id="models-title">模型自动保活</h2><button id="models-close" class="text-button">关闭</button></div>
+    <p class="models-description">勾选需要自动保活的模型并保存。使用这些模型的当前及后续连接会自动开启，单会话手动开关优先。</p>
+    <form id="models-form">
+      <div class="model-settings-grid">
+        <div class="model-list-fields">
+          <div class="model-choice-heading"><span>选择模型</span><button id="models-clear" type="button" class="text-button">清空选择</button></div>
+          <p id="models-source" class="models-description" role="status"></p>
+          <div id="models-choices" class="model-choices" role="group" aria-label="自动保活模型"></div>
+          <p id="models-selection-count" class="models-description"></p>
+          <details id="models-manual"><summary>手动添加模型 ID</summary><label for="models-input" class="models-description">列表中没有的模型，每行一个完整 ID</label><textarea id="models-input" rows="2" placeholder="provider/custom-model" spellcheck="false" aria-describedby="models-help models-message"></textarea></details>
+        </div>
+        <fieldset class="model-defaults"><legend>自动保活默认参数</legend>
+          <label>随机间隔（秒）<span><input id="models-minimum" type="number" min="30" max="280" step="1" required aria-label="自动保活最短间隔"> ～ <input id="models-maximum" type="number" min="30" max="280" step="1" required aria-label="自动保活最长间隔"></span></label>
+          <label>每段空闲最多尝试<input id="models-attempts" type="number" min="1" step="1" required aria-label="自动保活最大次数"></label>
+          <label>最小缓存 token<input id="models-threshold" type="number" min="0" max="10000000" step="1" required aria-label="自动保活最小缓存 token"></label>
+        </fieldset>
+      </div>
+      <p id="models-help" class="models-description">按 Claude 中的名称选择，规则使用其模型 ID 精确匹配（也支持会话配置的别名）。默认建议 6 次，正常请求重置次数；有效缓存建立后才续热，费用由原会话承担。手动停止或中止后不会自动重开。清空选择并保存可关闭自动规则。</p>
+      <p id="models-compatibility" class="models-description"></p>
+      <p id="models-message" role="status"></p>
+      <div class="update-footer"><span class="models-description">规则保存在本机</span><button id="models-save" type="submit" class="primary">保存并应用</button></div>
+    </form>
   </dialog>
   <dialog id="updates-dialog" aria-labelledby="updates-title">
     <div class="update-heading"><h2 id="updates-title">更新 CacheKeeper</h2><button id="updates-close" class="text-button">关闭</button></div>

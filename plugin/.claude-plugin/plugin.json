@@ -1,7 +1,9 @@
 {
   "name": "session-cache-keeper",
-  "version": "0.2.2",
-  "description": "CacheKeeper 桌面应用的会话执行器。默认关闭，260～280 秒随机保活，默认建议每段空闲尝试 6 次，可配置正整数次数。",
-  "author": { "name": "yxkong" },
+  "version": "0.3.0",
+  "description": "CacheKeeper 桌面应用的会话执行器。默认关闭，可按指定模型自动开启；260～280 秒随机保活，默认建议每段空闲尝试 6 次，可配置正整数次数。",
+  "author": {
+    "name": "yxkong"
+  },
   "license": "MIT"
 }

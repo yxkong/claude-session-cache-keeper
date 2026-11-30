@@ -1,5 +1,6 @@
 {
   "repository": "yxkong/claude-session-cache-keeper",
   "bridgeProtocol": 1,
-  "minimumAppVersion": "0.3.0"
+  "minimumAppVersion": "0.5.0",
+  "tauriUpdaterPublicKey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgyQTAyMURCM0VDN0Y1RkQKUldUOTljYysyeUdnZ3IwRCtIeHlZdk1mTW9wRUdlb1NmcDd6QWpCVjFzQk9MeHJYdVVMdVlVaksK"
 }

@@ -55,3 +55,46 @@ test('real transcript title metadata wins over directory names and body text', a
   await fs.appendFile(file, JSON.stringify({ type: 'custom-title', customTitle: '已重命名的会话' }) + '\n');
   assert.equal((await w.repo.refresh())[0].title, '已重命名的会话');
 });
+
+test('model rules default off, persist deduplicated IDs and never write per-session controls', async t => {
+  const w = await fresh(t);
+  assert.deepEqual(await w.repo.modelRules(), { schema: 1, models: [] });
+  await w.write('a'); await w.repo.refresh();
+  await w.repo.saveModelRules({ schema: 1, models: ['provider/custom-model', 'model-test', 'model-test'] });
+  const reopened = new BridgeRepository({ roots: [w.dir], transcriptsRoot: path.join(w.dir, 'transcripts') });
+  t.after(()=>reopened.close());
+  assert.deepEqual(await reopened.modelRules(), { schema: 1, models: ['provider/custom-model', 'model-test'] });
+  await assert.rejects(fs.access(path.join(w.dir, 'controls/a.json')));
+  for (const input of [null, { schema: 2, models: [] }, { schema: 1, models: [''] }, { schema: 1, models: ['bad model'] }, { schema: 1, models: [42] }]) {
+    await assert.rejects(w.repo.saveModelRules(input), /模型 ID/);
+  }
+  assert.equal((await w.repo.modelRules()).models.length, 2);
+  await fs.writeFile(path.join(w.dir, 'model-rules.json'), '{');
+  await assert.rejects(w.repo.modelRules());
+  await w.repo.saveModelRules({ schema: 1, models: [] });
+  assert.deepEqual((await w.repo.modelRules()).models, []);
+});
+test('stop all also overrides model rules before executors acknowledge automatic activation', async t => {
+  const w = await fresh(t);
+  await w.write('a', { capabilities: { autoModelRules: true, customAttemptBudget: true } });
+  await w.write('b');
+  await w.repo.saveModelRules({ schema: 1, models: ['model-test'] });
+  await w.repo.stopAll();
+  assert.equal(JSON.parse(await fs.readFile(path.join(w.dir, 'controls/a.json'), 'utf8')).enabled, false);
+  await assert.rejects(fs.access(path.join(w.dir, 'controls/b.json')));
+  assert.deepEqual((await w.repo.modelRules()).models, ['model-test']);
+});
+test('optional model catalogs are bounded and malformed snapshot metadata is rejected', async t => {
+  const w=await fresh(t);
+  await w.write('a',{modelOptions:['valid-model'],modelOptionsStatus:'available',configuredModel:'sonnet'});
+  assert.deepEqual((await w.repo.refresh())[0].modelOptions,['valid-model']);
+  await w.write('b',{modelOptions:['bad model']});await w.write('c',{modelOptions:Array(101).fill('model')});
+  assert.equal((await w.repo.refresh()).length,1);
+});
+test('automatic policy persistence rejects invalid settings and preserves the prior rules', async t => {
+  const w = await fresh(t), policy = { minSeconds: 250, maxSeconds: 270, maxAttempts: 12, minCachedTokens: 1000 };
+  await w.repo.saveModelRules({ schema: 1, models: ['custom-model'], policy });
+  assert.deepEqual((await w.repo.modelRules()).policy, policy);
+  await assert.rejects(w.repo.saveModelRules({ schema: 1, models: ['custom-model'], policy: { ...policy, maxAttempts: 0 } }));
+  assert.equal((await w.repo.modelRules()).policy.maxAttempts, 12);
+});

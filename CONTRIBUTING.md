@@ -1,6 +1,6 @@
 # Contributing
 
-Keep changes focused on per-session cache control. Do not turn new sessions on automatically, ignore the configured attempt budget, hide failed API calls, or represent a generated package as a target-system runtime test.
+Keep changes focused on per-session cache control. New sessions stay off unless the user has explicitly selected an exact model for automatic keepalive; per-session manual controls take priority. Do not ignore the configured attempt budget, hide failed API calls, or represent a generated package as a target-system runtime test.
 
 Use synthetic sessions and `CACHE_KEEPER_DATA_DIR` for tests. Never include real conversation files, API credentials, project paths or personal account settings in fixtures, issues, screenshots or release archives.
 

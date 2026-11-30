@@ -9,3 +9,5 @@ plugin/.claude-plugin/types/
 bak/
 src-tauri/target/
 src-tauri/gen/
+
+.local/

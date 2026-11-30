@@ -1,5 +1,6 @@
 pub mod bridge;
 pub mod installer;
+pub mod models;
 pub mod release;
 pub mod support;
 mod updates;
@@ -29,6 +30,7 @@ async fn keeper_state(
 ) -> Result<Value> {
     trusted(&window)?;
     let s = state.inner().clone();
+    s.refresh_connector().await;
     tauri::async_runtime::spawn_blocking(move || s.state())
         .await
         .map_err(|e| e.to_string())?
@@ -54,6 +56,23 @@ async fn keeper_save(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn keeper_model_rules(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<Runtime>>,
+    rules: Value,
+) -> Result<Value> {
+    trusted(&window)?;
+    if state.operation.load(Ordering::SeqCst) {
+        return Err("正在处理更新，请稍后再保存模型规则。".into());
+    }
+    state
+        .bridge
+        .lock()
+        .map_err(|_| "状态锁不可用")?
+        .save_model_rules(&rules)?;
+    state.state()
 }
 #[tauri::command]
 async fn keeper_stop_all(
@@ -183,6 +202,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             keeper_state,
             keeper_save,
+            keeper_model_rules,
             keeper_install,
             keeper_stop_all,
             keeper_update,
@@ -234,7 +254,11 @@ pub fn run() {
                 .unwrap()
                 .refresh(bridge::now())
                 .map_err(std::io::Error::other)?;
-            app.manage(state);
+            app.manage(state.clone());
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                state.background_updates(handle).await;
+            });
             use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
             let open = MenuItem::with_id(app, "open", "打开会话列表", true, None::<&str>)?;
             let update = MenuItem::with_id(app, "updates", "检查更新…", true, None::<&str>)?;

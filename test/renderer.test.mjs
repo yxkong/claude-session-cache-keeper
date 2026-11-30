@@ -9,17 +9,18 @@ async function until(check) {
   const end = Date.now() + 2000;
   while (!await check()) { if (Date.now() > end) throw new Error('Renderer condition timed out'); await new Promise(r => setTimeout(r, 10)); }
 }
-async function view(t,{demo=true,guideSeen=true,completeGuideError=null,updates=null,update=async()=>{throw new Error('No real update in component tests');}}={}) {
+async function view(t,{demo=true,guideSeen=true,completeGuideError=null,updates=null,snapshot={},modelCatalog={models:[],source:'unavailable'},update=async()=>{throw new Error('No real update in component tests');}}={}) {
   const dir = await fs.mkdtemp(path.resolve('.tmp/renderer-test-'));
   await fs.mkdir(path.join(dir, 'sessions'), { recursive: true });
   const policy = { minSeconds: 260, maxSeconds: 280, maxAttempts: 6, minCachedTokens: 0 };
   for (const id of ['a', 'b']) await fs.writeFile(path.join(dir, 'sessions', id + '.json'), JSON.stringify({ schema: 1, id, sessionId: `SID-${id}`, pluginVersion: '0.2.0', title: id === 'a' ? '会话 A' : '会话 B', project: '/synthetic/project', model: 'model-test', active: true, heartbeat: Date.now(), enabled: false, controlRevision: '', policy, attempts: 0, nextAt: 0, lastCacheAt: 0, cacheTokens: 0, phase: 'off', readTokens: 0, writeTokens: 0, outputTokens: 0, lastHit: null }));
+  if(Object.keys(snapshot).length)for(const id of ['a','b']){const f=path.join(dir,'sessions',id+'.json'),row=JSON.parse(await fs.readFile(f,'utf8'));await fs.writeFile(f,JSON.stringify({...row,...snapshot}));}
   const repo = new BridgeRepository({ roots: [dir], transcriptsRoot: path.join(dir,'transcripts') });
   let stateCalls=0;
-  const state = async () => { const sessions=await repo.refresh(); stateCalls++; return {sessions,warnings:[],version:'0.4.0',platform:'darwin',demo,updates,guideSeen}; };
+  const state = async () => { const sessions=await repo.refresh(); stateCalls++; return {sessions,modelRules:await repo.modelRules(),modelCatalog,warnings:[],version:'0.4.0',platform:'darwin',demo,updates,guideSeen}; };
   const dom = new JSDOM(await fs.readFile('app/renderer/index.html', 'utf8'), { runScripts: 'outside-only', url: 'https://synthetic.invalid/' });
   const calls = [], supportCalls=[]; const events={};
-  dom.window.cacheKeeper = { state, update:async action=>{updates=await update(action);return updates;},save: async (id, input) => { calls.push({ id, input }); await repo.save(id, input); return state(); }, completeGuide:async()=>{supportCalls.push('complete-guide');if(completeGuideError)throw new Error(completeGuideError);guideSeen=true;},onShowHelp:fn=>{events.help=fn;},onShowAbout:fn=>{events.about=fn;},openResource:async resource=>{supportCalls.push(resource);},copyWechat:async()=>{supportCalls.push('copy-wechat');},copyReload: async () => {supportCalls.push('copy-reload');}, install: async () => { supportCalls.push('install');throw new Error('No real installation in renderer tests'); }, openDocs: async () => {} };
+  dom.window.cacheKeeper = { state, saveModelRules:async rules=>{await repo.saveModelRules(rules);return state();}, update:async action=>{updates=await update(action);return updates;},save: async (id, input) => { calls.push({ id, input }); await repo.save(id, input); return state(); }, completeGuide:async()=>{supportCalls.push('complete-guide');if(completeGuideError)throw new Error(completeGuideError);guideSeen=true;},onShowHelp:fn=>{events.help=fn;},onShowAbout:fn=>{events.about=fn;},openResource:async resource=>{supportCalls.push(resource);},copyWechat:async()=>{supportCalls.push('copy-wechat');},copyReload: async () => {supportCalls.push('copy-reload');}, install: async () => { supportCalls.push('install');throw new Error('No real installation in renderer tests'); }, openDocs: async () => {} };
   dom.window.eval(await fs.readFile('dist/renderer/renderer.js','utf8'));
   t.after(async () => { dom.window.close(); await repo.close(); await fs.rm(dir, { recursive: true, force: true }); });
   await until(() => dom.window.document.querySelector('[data-session-id="SID-a"]'));
@@ -160,4 +161,57 @@ test('installation from guide requires a click and shows failure with retry avai
   v.$('guide-install').click();await until(()=>v.$('guide-feedback').textContent.includes('No real installation'));
   assert.deepEqual(v.supportCalls,['install']);assert.equal(v.$('guide-install').disabled,false);
   assert.equal(v.$('guide-dialog').open,true);assert.equal(v.calls.length,0);
+});
+
+test('model picker merges Claude choices, preserves selection drafts and saves exact IDs', async t => {
+  const v = await view(t,{snapshot:{configuredModel:'model-alias',modelOptions:['model-test','provider/custom-model','<img>'],modelOptionsStatus:'available'}});
+  v.$('model-rules').click(); assert.equal(v.$('models-dialog').open, true);
+  assert.match(v.$('models-compatibility').textContent, /2 条在线连接/);
+  assert.match(v.$('models-source').textContent,/已同步/);
+  assert.equal(v.$('models-choices').querySelectorAll('input').length,4,'duplicate models from two sessions must merge');
+  assert.equal(v.$('models-choices').querySelector('img'),null,'model IDs are text, never markup');
+  const choice=id=>[...v.$('models-choices').querySelectorAll('input')].find(input=>input.dataset.modelId===id);
+  assert.equal(choice('model-alias').checked,false,'discovery never opts a model in');
+  choice('model-test').click(); choice('provider/custom-model').click();
+  v.field('models-input', 'bad model'); assert.equal(v.$('models-save').disabled, true);
+  v.field('models-input', 'provider/custom-model');
+  const before = v.stateCalls(); v.$('refresh').click(); await until(() => v.stateCalls() > before);
+  assert.equal(choice('model-test').checked,true); assert.equal(choice('provider/custom-model').checked,true);
+  assert.equal(v.$('models-input').value,'provider/custom-model');
+  v.field('models-attempts', 0); assert.equal(v.$('models-save').disabled, true);
+  v.field('models-attempts', 12); v.field('models-minimum', 250);
+  v.$('models-save').click(); await until(() => v.$('models-message').textContent.includes('已保存 2 个模型'));
+  const saved = JSON.parse(await fs.readFile(path.join(v.dir, 'model-rules.json'), 'utf8'));
+  assert.deepEqual(saved.models, ['model-test', 'provider/custom-model']);
+  assert.equal(saved.policy.maxAttempts, 12); assert.equal(saved.policy.minSeconds, 250);
+  assert.equal(v.calls.length, 0);
+  v.$('models-close').click(); v.$('model-rules').click();
+  assert.equal(v.$('models-input').value, '');
+  assert.equal(choice('model-test').checked,true); assert.equal(choice('provider/custom-model').checked,true);
+  assert.equal(v.$('models-attempts').value, '12');
+  v.$('models-clear').click(); v.$('models-save').click();
+  await until(() => v.$('models-message').textContent.includes('已关闭模型自动保活'));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(v.dir, 'model-rules.json'), 'utf8')).models, []);
+});
+test('unavailable model catalogs fall back to session models and retain saved custom choices', async t => {
+  const v=await view(t); v.$('model-rules').click();
+  assert.match(v.$('models-source').textContent,/未提供完整/);
+  assert.equal(v.$('models-choices').querySelectorAll('input').length,1);
+  v.field('models-input','provider/manual');v.$('models-save').click();
+  await until(()=>v.$('models-message').textContent.includes('已保存 1 个模型'));
+  v.$('models-close').click();v.$('model-rules').click();
+  const custom=[...v.$('models-choices').querySelectorAll('input')].find(i=>i.dataset.modelId==='provider/manual');
+  assert.equal(custom.checked,true);custom.click();v.$('models-save').click();
+  await until(()=>v.$('models-message').textContent.includes('已关闭模型自动保活'));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(v.dir,'model-rules.json'),'utf8')).models,[]);
+});
+test('Claude Desktop labels select the request ID rather than the display name or built-in aliases', async t => {
+  const v=await view(t,{snapshot:{model:'request-model',configuredModel:'request-model',surface:'desktop',modelOptions:['opus','sonnet'],modelOptionsStatus:'available'},modelCatalog:{source:'desktop-config',models:[{id:'request-model',label:'Friendly custom model'}]}});
+  assert.match(v.$('model').textContent,/Friendly custom model \(request-model\)/);
+  v.$('model-rules').click();assert.match(v.$('models-source').textContent,/Desktop 本机模型配置/);
+  const inputs=[...v.$('models-choices').querySelectorAll('input')];
+  assert.equal(inputs.length,1);assert.equal(inputs[0].dataset.modelId,'request-model');
+  assert.match(v.$('models-choices').textContent,/Friendly custom model/);
+  inputs[0].click();v.$('models-save').click();await until(()=>v.$('models-message').textContent.includes('已保存 1 个模型'));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(v.dir,'model-rules.json'),'utf8')).models,['request-model']);
 });
