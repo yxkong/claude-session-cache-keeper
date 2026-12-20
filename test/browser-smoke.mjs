@@ -25,9 +25,10 @@ for(const id of ['a','b']){
  await fs.writeFile(path.join(data,'sessions',id+'.json'),JSON.stringify({...common,id,pluginVersion:'0.4.0',bridgeProtocol:1,capabilities:{customAttemptBudget:true,sessionHistory:true,maxIntervalSeconds:295},active:false,heartbeat:Date.now(),enabled:false,controlRevision:'',policy,attempts:0,nextAt:0,lastCacheAt:0,cacheTokens:100000,phase:'off',busy:false,inFlight:false,readTokens:0,writeTokens:0,outputTokens:0}));
 }
 const bridge=new BridgeRepository({roots:[data],transcriptsRoot:path.join(data,'transcripts')});
-const state=async()=>({sessions:await bridge.refresh(),prices:await bridge.priceBook(),modelRules:await bridge.modelRules(),modelCatalog:{models:[{id:model,label:'Claude Sonnet 5.5'}],source:'synthetic'},connector:{demo:true},warnings:bridge.warnings,version:applicationVersion,platform:'darwin',demo:true,guideSeen:true});
-const rpc=async(method,args=[])=>{
- if(method==='state')return state();
+await fs.writeFile(path.join(data,'sessions/legacy.json'),JSON.stringify({schema:1,id:'legacy',sessionId:'SID-legacy',project:'/synthetic/browser-project',title:'【演示】长会话标题仍然保留当前状态和主要操作，可以展开连接信息查看完整模型、项目和会话标识',model,configuredModel:model,pluginVersion:'0.3.0',bridgeProtocol:1,capabilities:{customAttemptBudget:true,autoModelPolicy:true},active:true,heartbeat:Date.now(),enabled:true,controlRevision:'',policy,attempts:0,nextAt:0,lastCacheAt:0,cacheTokens:0,phase:'waiting',busy:false,inFlight:false,readTokens:0,writeTokens:0,outputTokens:0,lastHit:null}));
+const state=async(scenario='')=>({sessions:(await bridge.refresh()).filter(r=>scenario.startsWith('setup')?r.sessionId==='SID-legacy':r.sessionId!=='SID-legacy'),prices:await bridge.priceBook(),modelRules:await bridge.modelRules(),modelCatalog:{models:[{id:model,label:'Claude Sonnet 5.5'},...Array.from({length:6},(_,i)=>({id:'synthetic-model-'+(i+1),label:'演示模型 '+(i+1)}))],source:'synthetic'},connector:scenario.startsWith('setup')?{installedVersion:'0.3.0',bundledVersion:'0.4.0',enabled:true}:{demo:true},warnings:bridge.warnings,version:applicationVersion,platform:'darwin',demo:!scenario.startsWith('setup'),guideSeen:true});
+const rpc=async(method,args=[],scenario='')=>{
+ if(method==='state'){if(scenario.startsWith('setup')){const f=path.join(data,'sessions/legacy.json'),row=JSON.parse(await fs.readFile(f,'utf8'));await fs.writeFile(f,JSON.stringify({...row,heartbeat:Date.now()}));}return state(scenario);}
  if(method==='history')return bridge.history(...args);
  if(method==='prices')return bridge.prices();
  if(method==='savePrices'){await bridge.savePrices(...args);return state();}
@@ -36,20 +37,40 @@ const rpc=async(method,args=[])=>{
  if(['ready','completeGuide','copyReload'].includes(method))return true;
  throw new Error('Not available in isolated browser acceptance: '+method);
 };
-const adapter=`window.cacheKeeper=Object.fromEntries(['state','history','prices','savePrices','save','saveModelRules','ready','completeGuide','copyReload'].map(method=>[method,(...args)=>fetch('/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,args})}).then(async r=>{const value=await r.json();if(value.error)throw new Error(value.error);return value.value;})]));`;
+const adapter=`window.cacheKeeper=Object.fromEntries(['state','history','prices','savePrices','save','saveModelRules','ready','completeGuide','copyReload'].map(method=>[method,(...args)=>fetch('/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({method,args,scenario:new URLSearchParams(location.search).get('view')})}).then(async r=>{const value=await r.json();if(value.error)throw new Error(value.error);return value.value;})]));`;
 const scenario=`(async()=>{
  const $=id=>document.getElementById(id),until=async fn=>{for(let i=0;i<300;i++){if(fn())return;await new Promise(r=>setTimeout(r,20));}throw new Error('Browser acceptance timed out');};
  const change=(id,value)=>{$(id).value=value;$(id).dispatchEvent(new Event('change',{bubbles:true}));};
  try{
+ const requestedView=new URLSearchParams(location.search).get('view');
+ if(requestedView.startsWith('setup')){
+ await until(()=>$('connector-title').textContent==='连接插件可更新');
+ if($('connector-status').hidden || !$('history-metrics').hidden || !$('history-details').hidden)throw new Error('Legacy connections must show one actionable empty state, not empty metrics and tables');
+ if(requestedView==='setup-dialog'){$('install').click();await until(()=>$('connector-dialog').open);if($('connector-primary').textContent!=='暂停保活并更新')throw new Error('The update action must explicitly explain that keepalive pauses');}
+ document.documentElement.dataset.testResult='PASS';return;
+ }
  await until(()=>$('history-attempts').textContent==='1 次');
  $('offline').checked=true;$('offline').dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('[data-session-id="SID-a"]').click();
  await until(()=>$('session-title').textContent.includes('缓存复用后的'));
  if($('history-cost').textContent!=='未知')throw new Error('Missing prices must remain unknown');
+ const view=new URLSearchParams(location.search).get('view');
+ if(view.startsWith('models')){
+ $('model-rules').click();await until(()=>$('models-dialog').open);
+ if($('models-choices').querySelectorAll('input').length!==7)throw new Error('Model selection must preserve the supplied choices');
+ $('models-choices').querySelector('input').click();
+ const action=$('models-save').getBoundingClientRect(),first=$('models-minimum').getBoundingClientRect(),second=$('models-maximum').getBoundingClientRect();
+ if(action.bottom>innerHeight || Math.abs(first.height-second.height)>1)throw new Error('Model settings must share control sizing and keep Save visible');
+ document.documentElement.dataset.testResult='PASS';return;
+ }
  $('prices').click();await until(()=>$('price-candidate').options.length>1);
  if(!$('price-save').disabled)throw new Error('A directory model must be explicitly chosen');
  change('price-provider','anthropic');$('price-search').value='claude-sonnet-5-5';$('price-search').dispatchEvent(new Event('input',{bubbles:true}));change('price-candidate','anthropic/claude-sonnet-5-5');
  if($('price-cacheRead').value!=='0.1' || $('price-cacheWrite1h').value!=='4')throw new Error('Source prices were not imported in USD/MTok units');
- if(new URLSearchParams(location.search).get('view')!=='prices'){
+ const priceView=new URLSearchParams(location.search).get('view').startsWith('prices');
+ const action=$('price-save').getBoundingClientRect(),select=$('price-provider').getBoundingClientRect(),input=$('price-search').getBoundingClientRect();
+ if(action.bottom>innerHeight || action.top<0)throw new Error('Import action must remain visible at the target viewport');
+ if(Math.abs(select.height-input.height)>1 || select.height<32)throw new Error('Form controls must share the same height');
+ if(!priceView){
  $('price-save').click();await until(()=>$('price-feedback').textContent.includes('已导入'));
  if(!$('history-net').textContent.includes('0.229986'))throw new Error('Attributed savings must subtract keeper costs');
  $('prices-close').click();$('offline').checked=true;$('offline').dispatchEvent(new Event('change',{bubbles:true}));
@@ -67,8 +88,8 @@ const server=http.createServer(async(req,res)=>{
  const route=new URL(req.url,'http://127.0.0.1').pathname;
  if(route==='/rpc'){
  let body='';for await(const chunk of req){body+=chunk;if(body.length>1000000)throw new Error('Oversized RPC');}
- const {method,args}=JSON.parse(body);res.setHeader('Content-Type','application/json');
- try{res.end(JSON.stringify({value:await rpc(method,args)}));}catch(error){res.end(JSON.stringify({error:error.message}));}return;
+ const {method,args,scenario}=JSON.parse(body);res.setHeader('Content-Type','application/json');
+ try{res.end(JSON.stringify({value:await rpc(method,args,scenario)}));}catch(error){res.end(JSON.stringify({error:error.message}));}return;
  }
  if(route==='/adapter.js'||route==='/scenario.js'){res.setHeader('Content-Type','application/javascript');res.end(route==='/adapter.js'?adapter:scenario);return;}
  if(route==='/'){
@@ -84,10 +105,10 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
 const results=[];
 try{
- for(const view of ['prices','history']){
+ for(const view of ['prices','prices-compact','models','models-compact','setup','setup-dialog','history']){
   const profile=await fs.mkdtemp(path.join(directory,'chrome-'));
   const screenshot=path.join(directory,view+'.png');
-  const args=['--headless','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-extensions','--disable-sync','--disable-background-networking','--hide-scrollbars','--user-data-dir='+profile,'--window-size=1400,1600','--virtual-time-budget=12000','--dump-dom','--screenshot='+screenshot,origin+'/?view='+view];
+  const args=['--headless','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-extensions','--disable-sync','--disable-background-networking','--hide-scrollbars','--user-data-dir='+profile,'--window-size='+(view.endsWith('compact')?'960,670':view==='history'?'1400,1600':'1080,820'),'--virtual-time-budget=12000','--dump-dom','--screenshot='+screenshot,origin+'/?view='+view];
   const child=spawn(chrome,args,{stdio:['ignore','pipe','pipe']});let output='',errors='';
   child.stdout.on('data',b=>{output+=b;});child.stderr.on('data',b=>{errors=(errors+b).slice(-12000);});
   const timer=setTimeout(()=>child.kill('SIGTERM'),45000);

@@ -21,6 +21,7 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
   const $=id=>document.getElementById(id);
   let profiles=[],catalog=null,candidate=null,tiers=[],loadingPrices=false,saving=false;
   let historySignature='',requestGeneration=0,nextCursor=null,historyEvents=[];
+  const targetModel=()=>$('price-target').value || $('price-custom-target').value.trim();
   function showDialog(id){const dialog=$(id);if(dialog.showModal)dialog.showModal();else dialog.setAttribute('open','');}
   function closeDialog(id){const dialog=$(id);if(dialog.close)dialog.close();else dialog.removeAttribute('open');}
   function showEvents() {
@@ -51,6 +52,8 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
   }
   function render(session) {
     const h=session?.history;
+    for(const id of ['history-metrics','history-details','history-pricing-note'])$(id).hidden=!h;
+    $('history-connect').hidden=Boolean(h)||!session?.online;
     $('history-attempts').textContent=h ? `${count(h.attempts)} 次` : '—';
     $('history-hits').textContent=h ? `${count(h.hits)} 命中 · ${count(h.misses)} 未命中 · ${count(h.failures)} 失败 · ${count(h.unknown)} 未知${h.cancelled ? ' · '+count(h.cancelled)+' 取消' : ''}` : '尚无完整记录';
     $('history-cost').textContent=h ? money(h.costEstimate) : '未知';
@@ -58,10 +61,10 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
     const net=h?.netSavingsEstimate;
     $('history-net-label').textContent=typeof net==='number' && net<0 ? '估算净支出' : '估算净节省';
     $('history-net').textContent=money(typeof net==='number' ? Math.abs(net) : null);
-    $('history-period').textContent=h ? `${session.online ? '进行中' : h.latest?.kind==='end' ? '已结束' : '已离线'} · ${date(h.firstAt)} ～ ${date(h.lastAt)} · ${count(h.normalRequests)} 次正常请求` : '更新连接插件后开始记录；旧快照无法还原完整历史。';
-    $('history-warning').textContent=session?.historyError || h?.attributionWarning || (h && !h.complete ? '记录存在缺口或有结果未知的请求，净金额暂不可确定。' : !h ? '当前连接尚未提供持久历史。' : h.costEstimate===null ? '部分用量缺少单价，费用与净金额暂不可确定。' : '');
+    $('history-period').textContent=h ? `${session.online ? '进行中' : h.latest?.kind==='end' ? '已结束' : '已离线'} · ${date(h.firstAt)} ～ ${date(h.lastAt)} · ${count(h.normalRequests)} 次正常请求` : session?.online ? '尚未开始记录会话用量' : '该会话未记录历史';
+    $('history-warning').textContent=session?.historyError || h?.attributionWarning || (h && !h.complete ? '记录不完整，净金额未知。' : h?.costEstimate===null ? '缺少单价，请导入模型价格。' : '');
     const names=[...new Set((h?.priceSources||[]).map(p=>`${p.providerName||p.model}${p.overridden ? '（已调整）' : ''}`))];
-    $('history-pricing-note').textContent=`USD，按当前导入价格估算${names.length ? '（'+names.slice(0,3).join('、')+(names.length>3 ? `等 ${names.length} 份价格` : '')+'）' : '；可导入模型价格'}。重新导入会重算历史估算；不含订阅、工具及其他附加费用。`;
+    $('history-pricing-note').textContent=`USD · ${names.length ? names.slice(0,3).join('、')+(names.length>3 ? `等 ${names.length} 份价格` : '') : '尚未配置价格'}`;
     const signature=JSON.stringify([session?.sessionKey,h?.events,h?.lastAt,profiles.map(p=>p.id)]);
     if(signature!==historySignature){historySignature=signature;historyEvents=[];nextCursor=null;showEvents();loadHistory();}
   }
@@ -72,8 +75,9 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
     for(const session of getSessions())for(const id of [session.configuredModel,session.model])if(id && !ids.has(id))ids.set(id,id);
     for(const p of profiles)if(!ids.has(p.model))ids.set(p.model,p.model);
     const fragment=document.createDocumentFragment();
-    for(const [id,label] of ids){const option=document.createElement('option');option.value=id;option.label=label;fragment.append(option);}
-    $('price-target-options').replaceChildren(fragment);
+    for(const [id,label] of ids)fragment.append(new Option(label,id));
+    fragment.append(new Option('自定义模型 ID…',''));
+    $('price-target').replaceChildren(fragment);
   }
   function providerOptions(){
     const values=new Map((catalog?.models||[]).map(m=>[m.providerId,m.providerName]));
@@ -86,18 +90,19 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
     const matches=(catalog?.models||[]).filter(m=>(!provider || m.providerId===provider) && `${m.modelId} ${m.name} ${m.providerName}`.toLowerCase().includes(query));
     const shown=matches.slice(0,300);
     if(candidate && matches.some(m=>m.key===candidate.key) && !shown.some(m=>m.key===candidate.key))shown.unshift(candidate);
-    $('price-candidate').replaceChildren(new Option('请选择目录模型',''),...shown.map(m=>new Option(`${m.providerName} · ${m.name} (${m.modelId})`,m.key)));
+    $('price-candidate').replaceChildren(new Option('请选择模型',''),...shown.map(m=>new Option(`${provider ? '' : m.providerName+' · '}${m.name}${m.name!==m.modelId ? ' ('+m.modelId+')' : ''}`,m.key)));
     if(candidate && shown.some(m=>m.key===candidate.key))$('price-candidate').value=candidate.key;
-    $('price-count').textContent=`匹配 ${count(matches.length)} 项${matches.length>300 ? '，显示前 300 项，请缩小搜索' : ''}`;
+    $('price-count').textContent=matches.length>300 ? `${count(matches.length)} 个模型，请选择提供商或搜索` : matches.length===0 ? '没有匹配的模型' : '';
   }
   function selection(){
     const rates={};for(const key of priceFields){const el=$('price-'+key);rates[key]=el.value.trim()==='' ? null : el.valueAsNumber;}
-    return {model:$('price-target').value.trim(),key:candidate?.key,rates,tiers,multiplier:$('price-multiplier').valueAsNumber};
+    return {model:targetModel(),key:candidate?.key,rates,tiers,multiplier:$('price-multiplier').valueAsNumber};
   }
   function currentBinding(){
-    const profile=profiles.find(p=>p.model===$('price-target').value.trim());
+    const profile=profiles.find(p=>p.model===targetModel());
+    $('price-binding').hidden=!profile;
     $('price-load-saved').hidden=!profile;
-    $('price-current').textContent=profile ? `当前已导入：${profile.providerName} · ${profile.modelName}${profile.overridden ? '（已手工调整）' : ''} · ${date(profile.importedAt)}。输入 ${profile.rates.input??'未知'}，输出 ${profile.rates.output??'未知'}，缓存读 ${profile.rates.cacheRead??'未知'}，五分钟写 ${profile.rates.cacheWrite??'未知'}，一小时写 ${profile.rates.cacheWrite1h??'未知'}，倍率 ${profile.multiplier}。` : '此模型 ID 尚未导入价格。';
+    $('price-current').textContent=profile ? `已保存 · ${profile.providerName} · ${profile.modelName}${profile.overridden ? '（已调整）' : ''}` : '';
     return profile;
   }
   function validate(){
@@ -113,7 +118,7 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
     tiers=candidate?.tiers||[];
     for(const key of priceFields)$('price-'+key).value=candidate?.rates?.[key]??'';
     $('price-multiplier').value='1';
-    $('price-tier-note').textContent=candidate ? `${tiers.length ? `已包含 ${tiers.length} 个上下文阶梯。` : '使用所示单价。'}${candidate.conditional ? '目录含地区、模式等额外条件，请按你的实际服务确认。' : ''} 留空字段保持未知，0 表示免费。` : '请选择提供商和目录模型，再确认价格。';
+    $('price-tier-note').textContent=[tiers.length ? '含上下文阶梯价格' : '',candidate?.conditional ? '价格可能因地区或模式不同' : ''].filter(Boolean).join(' · ');
     validate();
   }
   async function loadPrices(force=false){
@@ -121,38 +126,43 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
     try {
       if(!api.prices)throw new Error('当前应用未提供价格导入功能。');
       catalog=await api.prices(force);providerOptions();catalogueOptions();
-      $('price-source').textContent=`models.dev · ${catalog.origin==='bundled' ? '内置官方快照' : '本机缓存'} · ${catalog.revision?.slice(0,12)||'在线目录'}`;
+      $('price-source').textContent=`models.dev · ${catalog.origin==='bundled' ? '内置价格' : '本地目录'}`;
       $('price-feedback').textContent=catalog.warning||'';
     } catch(error){$('price-feedback').textContent=error.message;}
     finally {loadingPrices=false;$('price-refresh').disabled=false;validate();}
   }
-  function openPrices(){
+  async function openPrices(){
     modelOptions();const session=getSelected();$('price-target').value=[session?.model,session?.configuredModel].find(id=>id && profiles.some(p=>p.model===id))||session?.configuredModel||session?.model||'';
+    $('price-custom-target').value='';$('price-custom-target').hidden=Boolean($('price-target').value);$('price-advanced').open=false;
     candidate=null;tiers=[];$('price-provider').value='';$('price-search').value='';
     for(const key of priceFields)$('price-'+key).value='';$('price-multiplier').value='1';
-    $('price-feedback').textContent='';$('price-tier-note').textContent='选择提供商和目录模型，确认价格后导入。';currentBinding();validate();showDialog('prices-dialog');
-    if(catalog){providerOptions();catalogueOptions();}else loadPrices();
+    $('price-feedback').textContent='';$('price-tier-note').textContent='';currentBinding();validate();showDialog('prices-dialog');$('price-target').focus({preventScroll:true});
+    if(catalog){providerOptions();catalogueOptions();}else await loadPrices();
+    if(currentBinding())await loadSaved();
   }
   $('prices').addEventListener('click',openPrices);$('history-prices').addEventListener('click',openPrices);
   $('prices-close').addEventListener('click',()=>closeDialog('prices-dialog'));
   $('price-provider').addEventListener('change',()=>{candidate=null;catalogueOptions();chooseCandidate();});
   $('price-search').addEventListener('input',()=>{candidate=null;catalogueOptions();chooseCandidate();});
   $('price-candidate').addEventListener('change',chooseCandidate);
-  $('price-target').addEventListener('input',()=>{currentBinding();validate();});$('price-multiplier').addEventListener('input',validate);
-  $('price-load-saved').addEventListener('click',async()=>{
+  $('price-target').addEventListener('change',()=>{$('price-custom-target').hidden=Boolean($('price-target').value);candidate=null;catalogueOptions();chooseCandidate();currentBinding();if(currentBinding())loadSaved();validate();});
+  $('price-custom-target').addEventListener('input',()=>{currentBinding();validate();});$('price-multiplier').addEventListener('input',validate);
+  async function loadSaved(){
     const saved=currentBinding();if(!saved)return;if(!catalog)await loadPrices();
     candidate=catalog?.models?.find(m=>m.key===saved.key)||null;
-    if(!candidate){$('price-feedback').textContent='已保存的目录模型不在当前目录中，原价格仍保留；请选择新的目录模型。';return;}
+    if(!candidate){$('price-feedback').textContent='已存模型不在当前目录，请重新选择。';return;}
     $('price-provider').value=candidate.providerId;$('price-search').value='';catalogueOptions();$('price-candidate').value=candidate.key;
     for(const key of priceFields)$('price-'+key).value=saved.rates[key]??'';tiers=saved.tiers;$('price-multiplier').value=String(saved.multiplier);
-    $('price-tier-note').textContent=`已载入保存的价格${tiers.length ? `，含 ${tiers.length} 个上下文阶梯` : ''}。修改后需点击导入。`;validate();
-  });
-  for(const key of priceFields)$('price-'+key).addEventListener('input',()=>{tiers=[];$('price-tier-note').textContent='按自填单价估算，目录阶梯已停用；重新选择目录模型可恢复阶梯。';validate();});
+    $('price-advanced').open=saved.multiplier!==1;
+    $('price-tier-note').textContent=tiers.length ? '含上下文阶梯价格' : '';validate();
+  }
+  $('price-load-saved').addEventListener('click',loadSaved);
+  for(const key of priceFields)$('price-'+key).addEventListener('input',()=>{tiers=[];$('price-tier-note').textContent='使用手动单价';validate();});
   $('price-refresh').addEventListener('click',()=>loadPrices(true));
   $('prices-form').addEventListener('submit',async event=>{
     event.preventDefault();if(saving || !validate())return;
     saving=true;validate();
-    try{const result=await api.savePrices(selection());await refresh();currentBinding();$('price-feedback').textContent='已导入，本机历史金额已按该价格重新估算。'+(result?.priceImportRecovered ? '损坏的旧配置已备份，其他模型价格需重新确认。' : '');}
+    try{const result=await api.savePrices(selection());await refresh();currentBinding();$('price-feedback').textContent=result?.priceImportRecovered ? '已导入；损坏配置已备份，请补齐其他模型价格。' : '已导入';}
     catch(error){$('price-feedback').textContent=error.message;}
     finally{saving=false;validate();}
   });

@@ -9,7 +9,7 @@ async function until(check) {
   const end = Date.now() + 2000;
   while (!await check()) { if (Date.now() > end) throw new Error('Renderer condition timed out'); await new Promise(r => setTimeout(r, 10)); }
 }
-async function view(t,{demo=true,guideSeen=true,completeGuideError=null,updates=null,snapshot={},historyEvents=[],pricingCatalog=null,modelCatalog={models:[],source:'unavailable'},update=async()=>{throw new Error('No real update in component tests');}}={}) {
+async function view(t,{demo=true,guideSeen=true,completeGuideError=null,updates=null,snapshot={},historyEvents=[],pricingCatalog=null,connector=null,installHandler=null,modelCatalog={models:[],source:'unavailable'},update=async()=>{throw new Error('No real update in component tests');}}={}) {
   const dir = await fs.mkdtemp(path.resolve('.tmp/renderer-test-'));
   await fs.mkdir(path.join(dir, 'sessions'), { recursive: true });
   const policy = { minSeconds: 260, maxSeconds: 280, maxAttempts: 6, minCachedTokens: 0 };
@@ -19,10 +19,10 @@ async function view(t,{demo=true,guideSeen=true,completeGuideError=null,updates=
   if(historyEvents.length){await fs.mkdir(path.join(dir,'history'));for(const event of historyEvents){await fs.writeFile(path.join(dir,'history',event.id+'.json'),JSON.stringify(event));await fs.writeFile(path.join(dir,'history',event.id+'.commit'),JSON.stringify({id:event.id}));}}
   const repo = new BridgeRepository({ roots: [dir], transcriptsRoot: path.join(dir,'transcripts') });
   let stateCalls=0;
-  const state = async () => { const sessions=await repo.refresh(); stateCalls++; return {sessions,prices:await repo.priceBook(),modelRules:await repo.modelRules(),modelCatalog,warnings:[],version:'0.4.0',platform:'darwin',demo,updates,guideSeen}; };
+  const state = async () => { const sessions=await repo.refresh(); stateCalls++; return {sessions,prices:await repo.priceBook(),modelRules:await repo.modelRules(),modelCatalog,connector,warnings:[],version:'0.4.0',platform:'darwin',demo,updates,guideSeen}; };
   const dom = new JSDOM(await fs.readFile('app/renderer/index.html', 'utf8'), { runScripts: 'outside-only', url: 'https://synthetic.invalid/' });
   const calls = [], supportCalls=[]; const events={};
-  dom.window.cacheKeeper = { state, history:(project,session,before)=>repo.history(project,session,before),prices:()=>repo.prices(),savePrices:async selection=>{await repo.savePrices(selection);return state();},saveModelRules:async rules=>{await repo.saveModelRules(rules);return state();}, update:async action=>{updates=await update(action);return updates;},save: async (id, input) => { calls.push({ id, input }); await repo.save(id, input); return state(); }, completeGuide:async()=>{supportCalls.push('complete-guide');if(completeGuideError)throw new Error(completeGuideError);guideSeen=true;},onShowHelp:fn=>{events.help=fn;},onShowAbout:fn=>{events.about=fn;},openResource:async resource=>{supportCalls.push(resource);},copyWechat:async()=>{supportCalls.push('copy-wechat');},copyReload: async () => {supportCalls.push('copy-reload');}, install: async () => { supportCalls.push('install');throw new Error('No real installation in renderer tests'); }, openDocs: async () => {} };
+  dom.window.cacheKeeper = { state, history:(project,session,before)=>repo.history(project,session,before),prices:()=>repo.prices(),savePrices:async selection=>{await repo.savePrices(selection);return state();},saveModelRules:async rules=>{await repo.saveModelRules(rules);return state();}, update:async action=>{updates=await update(action);return updates;},save: async (id, input) => { calls.push({ id, input }); await repo.save(id, input); return state(); }, completeGuide:async()=>{supportCalls.push('complete-guide');if(completeGuideError)throw new Error(completeGuideError);guideSeen=true;},onShowHelp:fn=>{events.help=fn;},onShowAbout:fn=>{events.about=fn;},openResource:async resource=>{supportCalls.push(resource);},copyWechat:async()=>{supportCalls.push('copy-wechat');},copyReload: async () => {supportCalls.push('copy-reload');}, install: async () => { supportCalls.push('install');if(installHandler)return installHandler({dir,repo});throw new Error('No real installation in renderer tests'); },stopAll:async()=>{supportCalls.push('stop-all');await repo.stopAll();for(const id of ['a','b']){const f=path.join(dir,'sessions',id+'.json'),row=JSON.parse(await fs.readFile(f,'utf8'));const c=await fs.readFile(path.join(dir,'controls',id+'.json'),'utf8').then(JSON.parse).catch(()=>null);if(c)await fs.writeFile(f,JSON.stringify({...row,enabled:c.enabled,controlRevision:c.revision,heartbeat:Date.now()}));}}, openDocs: async () => {} };
   dom.window.eval(await fs.readFile('dist/renderer/renderer.js','utf8'));
   t.after(async () => { dom.window.close(); await repo.close(); await fs.rm(dir, { recursive: true, force: true }); });
   await until(() => dom.window.document.querySelector('[data-session-id="SID-a"]'));
@@ -84,22 +84,22 @@ test('connection dots follow the legend across keepalive outcomes',async t=>{
 test('detail explains the actual stop reason and prioritizes current work',async t=>{
   const v=await view(t), file=path.join(v.dir,'sessions/a.json');
   const a=JSON.parse(await fs.readFile(file,'utf8'));
-  for(const [phase,reason] of [['miss',/未命中缓存/],['error',/请求失败/],['expired',/错过.*窗口/],['limit',/次数上限/],['tokens',/低于.*门槛/]]){
+  for(const [phase,reason] of [['miss',/未命中/],['error',/请求失败/],['expired',/错过窗口/],['limit',/次数.*用完/],['tokens',/门槛/]]){
     Object.assign(a,{enabled:true,busy:false,phase,heartbeat:Date.now()});await fs.writeFile(file,JSON.stringify(a));
     const before=v.stateCalls();v.$('refresh').click();await until(()=>v.stateCalls()>before);
     await until(()=>v.$('phase').textContent.includes({miss:'未命中',error:'请求失败',expired:'错过窗口',limit:'次数用完',tokens:'门槛'}[phase]));
-    assert.match(v.$('context-note').textContent,reason);
+    assert.match(v.$('phase').textContent,reason);
   }
   Object.assign(a,{busy:true,phase:'waiting',heartbeat:Date.now()});await fs.writeFile(file,JSON.stringify(a));
   const before=v.stateCalls();v.$('refresh').click();await until(()=>v.stateCalls()>before);await until(()=>v.$('phase').textContent.includes('工作中'));
-  assert.match(v.$('context-note').textContent,/正在正常工作/);
+  assert.match(v.$('phase').textContent,/工作中/);
 });
 test('update dialog routes plugin-only actions and treats release notes as plain text',async t=>{
   const actions=[],u={phase:'checked',checkedAt:Date.now(),repository:'synthetic-owner/cachekeeper',notes:'<img src=x onerror=alert(1)>',app:{current:'0.3.0',latest:'0.4.0',available:true,downloadable:true,native:false,ready:false},plugin:{current:'0.2.1',bundled:'0.2.1',latest:'0.2.2',available:true,compatible:true,ready:false}};
   const v=await view(t,{demo:false,updates:u,update:async action=>{actions.push(action);if(action==='download-plugin'){u.plugin.ready=true;u.phase='downloaded';}if(action==='apply-plugin'){u.plugin.ready=false;u.plugin.available=false;u.plugin.current='0.2.2';u.message='插件已安装，请手动重载。';}return structuredClone(u);}});
   v.$('updates').click();assert.equal(v.$('updates-dialog').open,true);assert.equal(v.$('release-notes-text').querySelector('img'),null);
   assert.equal(v.$('app-apply').textContent,'打开下载目录');assert.equal(v.$('plugin-apply').disabled,true);
-  v.$('plugin-download').click();await until(()=>!v.$('plugin-apply').disabled);v.$('plugin-apply').click();await until(()=>v.$('plugin-update-version').textContent.includes('0.2.2'));
+  v.$('plugin-download').click();await until(()=>!v.$('plugin-apply').disabled);v.$('plugin-apply').click();await until(()=>v.$('plugin-update-version').textContent.includes('已安装 0.2.2'));
   assert.deepEqual(actions,['download-plugin','apply-plugin']);assert.equal(v.calls.length,0);
 });
 
@@ -168,8 +168,8 @@ test('installation from guide requires a click and shows failure with retry avai
 test('model picker merges Claude choices, preserves selection drafts and saves exact IDs', async t => {
   const v = await view(t,{snapshot:{configuredModel:'model-alias',modelOptions:['model-test','provider/custom-model','<img>'],modelOptionsStatus:'available'}});
   v.$('model-rules').click(); assert.equal(v.$('models-dialog').open, true);
-  assert.match(v.$('models-compatibility').textContent, /2 条在线连接/);
-  assert.match(v.$('models-source').textContent,/已同步/);
+  assert.match(v.$('models-compatibility').textContent, /2 条连接.*重载/);
+  assert.match(v.$('models-source').textContent,/Claude Code/);
   assert.equal(v.$('models-choices').querySelectorAll('input').length,4,'duplicate models from two sessions must merge');
   assert.equal(v.$('models-choices').querySelector('img'),null,'model IDs are text, never markup');
   const choice=id=>[...v.$('models-choices').querySelectorAll('input')].find(input=>input.dataset.modelId===id);
@@ -197,7 +197,7 @@ test('model picker merges Claude choices, preserves selection drafts and saves e
 });
 test('unavailable model catalogs fall back to session models and retain saved custom choices', async t => {
   const v=await view(t); v.$('model-rules').click();
-  assert.match(v.$('models-source').textContent,/未提供完整/);
+  assert.match(v.$('models-source').textContent,/最近使用/);
   assert.equal(v.$('models-choices').querySelectorAll('input').length,1);
   v.field('models-input','provider/manual');v.$('models-save').click();
   await until(()=>v.$('models-message').textContent.includes('已保存 1 个模型'));
@@ -210,7 +210,7 @@ test('unavailable model catalogs fall back to session models and retain saved cu
 test('Claude Desktop labels select the request ID rather than the display name or built-in aliases', async t => {
   const v=await view(t,{snapshot:{model:'request-model',configuredModel:'request-model',surface:'desktop',modelOptions:['opus','sonnet'],modelOptionsStatus:'available'},modelCatalog:{source:'desktop-config',models:[{id:'request-model',label:'Friendly custom model'}]}});
   assert.match(v.$('model').textContent,/Friendly custom model \(request-model\)/);
-  v.$('model-rules').click();assert.match(v.$('models-source').textContent,/Desktop 本机模型配置/);
+  v.$('model-rules').click();assert.match(v.$('models-source').textContent,/Claude Desktop/);
   const inputs=[...v.$('models-choices').querySelectorAll('input')];
   assert.equal(inputs.length,1);assert.equal(inputs[0].dataset.modelId,'request-model');
   assert.match(v.$('models-choices').textContent,/Friendly custom model/);
@@ -253,6 +253,58 @@ test('user-selected provider prices persist and the Rust ledger computes attribu
  assert.match(v.$('history-rows').textContent,/100,000 token/);
  const before=v.stateCalls();v.field('price-input',13);v.$('refresh').click();await until(()=>v.stateCalls()>before);
  assert.equal(v.$('price-input').value,'13','normal refresh preserves an unsubmitted price draft');
+ v.$('prices-close').click();v.$('prices').click();
+ await until(()=>v.$('price-input').value==='2');
+ assert.equal(v.$('price-candidate').value,'provider/test','reopening returns the saved model and rates');
+});
+test('price mapping offers known models and preserves an explicit custom ID',async t=>{
+ const v=await view(t,{historyEvents:ledgerEvents(),pricingCatalog:priceCatalogue()});
+ v.$('prices').click();await until(()=>v.$('price-candidate').options.length>1);
+ assert.equal(v.$('price-target').tagName,'SELECT');
+ pick(v,'price-target','');assert.equal(v.$('price-custom-target').hidden,false);
+ v.field('price-custom-target','custom/selected-model');pick(v,'price-candidate','provider/test');
+ v.$('price-save').click();await until(()=>v.$('price-feedback').textContent==='已导入');
+ const saved=JSON.parse(await fs.readFile(path.join(v.dir,'prices.json'),'utf8'));
+ assert.equal(saved.profiles[0].model,'custom/selected-model');
+ assert.equal(v.$('history-cost').textContent,'未知','another model must not inherit the custom mapping');
+ assert.equal(v.calls.length,0);
+});
+test('connector workflow pauses keepalive, installs, then confirms real loaded-history state',async t=>{
+ const c={installedVersion:'0.3.0',bundledVersion:'0.4.0',enabled:true};
+ const v=await view(t,{demo:false,connector:c,snapshot:{enabled:true,busy:false,inFlight:false},installHandler:async()=>{c.installedVersion='0.4.0';}});
+ assert.equal(v.$('history-metrics').hidden,true);assert.equal(v.$('history-details').hidden,true);
+ v.$('history-connect').click();assert.equal(v.$('connector-dialog').open,true);
+ assert.equal(v.$('connector-primary').textContent,'暂停保活并更新');
+ assert.equal(v.$('connection-reload-help').hidden,true);
+ v.$('connector-primary').click();await until(()=>v.$('connector-primary').textContent==='检查连接');
+ assert.deepEqual(v.supportCalls,['stop-all','install']);assert.equal((await v.control('a')).enabled,false);
+ assert.equal(v.$('connection-command').hidden,false);v.$('connection-copy').click();await until(()=>v.supportCalls.includes('copy-reload'));
+ assert.equal(v.$('connection-reload-help').hidden,false);
+ assert.equal(v.$('connector-status').hidden,false,'installation alone cannot claim that sessions loaded the new plugin');
+ await fs.mkdir(path.join(v.dir,'history'),{recursive:true});
+ for(const id of ['a','b']){
+  const f=path.join(v.dir,'sessions',id+'.json'),row=JSON.parse(await fs.readFile(f,'utf8'));
+  await fs.writeFile(f,JSON.stringify({...row,pluginVersion:'0.4.0',bridgeProtocol:1,capabilities:{sessionHistory:true,autoModelPolicy:true},heartbeat:Date.now()}));
+  const event={...ledgerEvents()[0],id:'loaded-'+id+'_1',connectionId:'loaded-'+id,sessionId:'SID-'+id,sequence:1,kind:'start',at:Date.now()};
+  await fs.writeFile(path.join(v.dir,'history',event.id+'.json'),JSON.stringify(event));await fs.writeFile(path.join(v.dir,'history',event.id+'.commit'),JSON.stringify({id:event.id}));
+ }
+ v.$('connector-check').click();await until(()=>v.$('connector-primary').textContent==='完成');
+ assert.equal(v.$('connector-status').hidden,true);assert.equal(v.$('history-metrics').hidden,false);
+ assert.equal(v.$('connection-reload-help').hidden,true);
+});
+test('connector workflow explains active work before any pause or install',async t=>{
+ const v=await view(t,{demo:false,connector:{installedVersion:'0.3.0',bundledVersion:'0.4.0',enabled:true},snapshot:{busy:true,inFlight:false}});
+ v.$('install').click();assert.equal(v.$('connector-dialog').open,true);
+ assert.equal(v.$('connector-primary').disabled,true);assert.match(v.$('connection-blocker').textContent,/任务正在工作/);
+ assert.deepEqual(v.supportCalls,[]);assert.equal(v.$('notice').hidden,true);
+});
+test('a failed connector install retains a visible reason and a working retry action',async t=>{
+ let attempts=0;const c={installedVersion:'0.3.0',bundledVersion:'0.4.0',enabled:true};
+ const v=await view(t,{demo:false,connector:c,snapshot:{busy:false,inFlight:false},installHandler:async()=>{if(++attempts===1)throw new Error('Synthetic installer unavailable');c.installedVersion='0.4.0';}});
+ v.$('install').click();v.$('connector-primary').click();await until(()=>v.$('connector-primary').textContent==='重试安装');
+ assert.equal(v.$('connector-error').hidden,false);assert.match(v.$('connector-error-text').textContent,/Synthetic installer/);
+ assert.equal(v.$('notice').hidden,true);v.$('connector-primary').click();await until(()=>v.$('connector-primary').textContent==='检查连接');
+ assert.equal(attempts,2);
 });
 test('zero and missing cache prices stay distinct and directory labels are inert text',async t=>{
  const v=await view(t,{historyEvents:ledgerEvents(),pricingCatalog:priceCatalogue()});
@@ -268,7 +320,7 @@ test('zero and missing cache prices stay distinct and directory labels are inert
 test('295-second drafts are accepted only by capable executors and expose the reduced margin',async t=>{
  const v=await view(t,{snapshot:{capabilities:{customAttemptBudget:true,maxIntervalSeconds:295}}});
  v.field('minimum',290);v.field('maximum',295);
- assert.equal(v.$('maximum').max,'295');assert.equal(v.$('save').disabled,false);assert.match(v.$('validation').textContent,/余量/);
+ assert.equal(v.$('maximum').max,'295');assert.equal(v.$('save').disabled,false);assert.match(v.$('validation').textContent,/错过续热/);
  v.$('save').click();await until(()=>v.calls.length===1 && !v.$('save').disabled);
  assert.equal((await v.control('a')).policy.maxSeconds,295);
 });
