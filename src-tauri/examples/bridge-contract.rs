@@ -24,6 +24,16 @@ fn main() {
         let result = match request["method"].as_str() {
             Some("modelRules") => repo.model_rules(),
             Some("saveModelRules") => repo.save_model_rules(&request["rules"]),
+            Some("history") => repo.history_page(
+                request["project"].as_str().unwrap_or(""),
+                request["session"].as_str().unwrap_or(""),
+                request["before"].as_str(),
+            ),
+            Some("prices") => Ok(cachekeeper_lib::pricing::catalog(&repo.roots[0])),
+            Some("savePrices") => {
+                cachekeeper_lib::pricing::save(&repo.roots[0], &request["selection"])
+            }
+            Some("priceBook") => cachekeeper_lib::pricing::book(&repo.roots[0]),
             Some("desktopModels") => Ok(cachekeeper_lib::models::read(std::path::Path::new(
                 request["directory"].as_str().unwrap(),
             ))),

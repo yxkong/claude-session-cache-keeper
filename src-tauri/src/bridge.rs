@@ -166,6 +166,7 @@ pub struct BridgeRepository {
     rows: HashMap<String, Row>,
     titles: HashMap<String, Title>,
     pub warnings: Vec<String>,
+    history: crate::history::HistoryRepository,
 }
 impl BridgeRepository {
     pub fn model_rules(&self) -> Result<Value> {
@@ -208,7 +209,22 @@ impl BridgeRepository {
             rows: HashMap::new(),
             titles: HashMap::new(),
             warnings: vec![],
+            history: crate::history::HistoryRepository::default(),
         }
+    }
+    pub fn history_page(
+        &mut self,
+        project: &str,
+        session: &str,
+        before: Option<&str>,
+    ) -> Result<Value> {
+        self.history.refresh(&self.roots);
+        self.history.page(
+            project,
+            session,
+            before,
+            &crate::pricing::book(&self.roots[0])?,
+        )
     }
     fn title(&mut self, id: &str) -> Option<String> {
         if !valid_id(id) {
@@ -331,12 +347,24 @@ impl BridgeRepository {
             s["pending"] = json!(pending);
             s["online"] = json!(is_online);
             s["current"] = json!(is_current);
-            if let Some(title) = self.title(s["sessionId"].as_str().unwrap()) {
-                s["title"] = json!(title);
-            } else if s["title"] == "" {
-                s["title"] = s["sessionId"].clone();
-            }
             result.push(s);
+        }
+        self.history.refresh(&self.roots);
+        if self.history.incomplete {
+            self.warnings
+                .push("部分历史记录损坏或无法读取，累计金额可能不完整。".into());
+        }
+        let prices = crate::pricing::book(&self.roots[0]).unwrap_or_else(|e| {
+            self.warnings.push(e);
+            json!({"schema":1,"profiles":[]})
+        });
+        crate::history::attach(&mut result, &self.history.summaries(&prices));
+        for row in &mut result {
+            if let Some(title) = self.title(row["sessionId"].as_str().unwrap()) {
+                row["title"] = json!(title);
+            } else if row["title"] == "" {
+                row["title"] = row["sessionId"].clone();
+            }
         }
         result.sort_by(|a, b| {
             b["online"]
@@ -377,6 +405,14 @@ impl BridgeRepository {
             && latest["capabilities"]["customAttemptBudget"] != true
         {
             return Err("当前会话仍使用限制次数的旧执行器。请先安装新版连接插件，待任务结束后重载，再保存此设置。".into());
+        }
+        if input["policy"]["maxSeconds"].as_u64().unwrap_or(0) > 280
+            && latest["capabilities"]["maxIntervalSeconds"]
+                .as_u64()
+                .unwrap_or(280)
+                < input["policy"]["maxSeconds"].as_u64().unwrap_or(0)
+        {
+            return Err("当前执行器尚不支持超过 280 秒，请更新连接插件并在任务结束后重载。".into());
         }
         let c = json!({"schema":1,"id":id,"revision":Uuid::new_v4().to_string(),"enabled":input["enabled"],"policy":input["policy"]});
         atomic_json(&row.root.join("controls").join(format!("{id}.json")), &c)?;

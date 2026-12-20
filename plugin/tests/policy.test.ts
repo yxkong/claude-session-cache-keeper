@@ -62,6 +62,13 @@ describe('per-session explicit opt-in and budget', () => {
     expect(s.phase).toBe('error')
     expect(due(s, START + 270_000)).toBe(false)
   })
+  test('cache duration metadata does not invalidate otherwise valid usage', () => {
+    const s = ready()
+    const usage = { ...hit, cache_creation: { ephemeral_5m_input_tokens: 1, ephemeral_1h_input_tokens: 0 }, model: 'synthetic-model' }
+    finishAttempt(s, usage, START + 260_000, beginAttempt(s), () => 0)
+    expect(s.lastHit).toBe(true)
+    expect(s.phase).toBe('scheduled')
+  })
   test('a partial prefix hit is not treated as a successful keepalive', () => {
     const s = ready()
     finishAttempt(s, { ...hit, cache_read_input_tokens: 5000 }, START + 260_000, beginAttempt(s), () => 0)
@@ -104,5 +111,16 @@ describe('per-session explicit opt-in and budget', () => {
     expect(validatePolicy({ ...defaults, maxAttempts: 1.5 })).toBe(false)
     expect(validatePolicy({ ...defaults, maxSeconds: 300 })).toBe(false)
     expect(validatePolicy({ ...defaults, minSeconds: 280, maxSeconds: 260 })).toBe(false)
+  })
+  test('290 and 295 seconds are supported but a late wakeup cannot send past the common deadline', () => {
+    for (const seconds of [290, 295]) {
+      const s = ready()
+      configure(s, { ...defaults, minSeconds: seconds, maxSeconds: seconds }, true, START + 1000, () => 0)
+      expect(due(s, START + seconds * 1000)).toBe(true)
+      expect(due(s, START + 298_000)).toBe(false)
+      expect(s.phase).toBe('expired')
+    }
+    expect(validatePolicy({ ...defaults, maxSeconds: 296 })).toBe(false)
+    expect(due(ready(), START + 285_000)).toBe(false)
   })
 })

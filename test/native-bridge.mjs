@@ -15,6 +15,10 @@ export class BridgeRepository {
   save(id,control){return this.request({method:'save',id,control});}
   modelRules(){return this.request({method:'modelRules'});}
   saveModelRules(rules){return this.request({method:'saveModelRules',rules});}
+  history(project,session,before=null){return this.request({method:'history',project,session,before});}
+  prices(){return this.request({method:'prices'});}
+  savePrices(selection){return this.request({method:'savePrices',selection});}
+  priceBook(){return this.request({method:'priceBook'});}
   stopAll({legacyOnly=false}={}){return this.request({method:'stopAll',legacyOnly});}
   async close(){this.child.stdin.end();this.lines.close();if(this.child.exitCode===null)await new Promise(resolve=>this.child.once('exit',resolve));}
 }

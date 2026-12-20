@@ -1,6 +1,6 @@
 import semver from 'semver';
 export const PRODUCT = 'io.yxkong.cachekeeper';
-export const PLUGIN_FILES = Object.freeze(['plugin/.claude-plugin/plugin.json','plugin/.claude-plugin/icon.png','plugin/hooks/hooks.json','plugin/hooks/register.ts','plugin/hooks/policy.ts','plugin/LICENSE','plugin/THIRD_PARTY_NOTICES.md','.claude-plugin/marketplace.json']);
+export const PLUGIN_FILES = Object.freeze(['plugin/.claude-plugin/plugin.json','plugin/.claude-plugin/icon.png','plugin/hooks/hooks.json','plugin/hooks/register.ts','plugin/hooks/policy.ts','plugin/hooks/history.ts','plugin/LICENSE','plugin/THIRD_PARTY_NOTICES.md','.claude-plugin/marketplace.json']);
 export const stableVersion = v => typeof v === 'string' && semver.valid(v) === v && !semver.prerelease(v);
 export const localVersion = v => typeof v === 'string' && semver.valid(v) === v && semver.prerelease(v)?.length === 2 && semver.prerelease(v)?.[0] === 'local' && Number.isSafeInteger(semver.prerelease(v)?.[1]) && semver.prerelease(v)[1] >= 1 && !semver.parse(v).build.length;
 export function validateAsset(a, limit = 1024 ** 3) {

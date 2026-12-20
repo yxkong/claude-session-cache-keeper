@@ -1,6 +1,8 @@
 pub mod bridge;
+pub mod history;
 pub mod installer;
 pub mod models;
+pub mod pricing;
 pub mod release;
 pub mod support;
 mod updates;
@@ -73,6 +75,56 @@ async fn keeper_model_rules(
         .map_err(|_| "状态锁不可用")?
         .save_model_rules(&rules)?;
     state.state()
+}
+#[tauri::command]
+async fn keeper_history(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<Runtime>>,
+    project: String,
+    session: String,
+    before: Option<String>,
+) -> Result<Value> {
+    trusted(&window)?;
+    let s = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        s.bridge.lock().map_err(|_| "状态锁不可用")?.history_page(
+            &project,
+            &session,
+            before.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn keeper_prices(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<Runtime>>,
+    refresh: bool,
+) -> Result<Value> {
+    trusted(&window)?;
+    let error = if refresh {
+        crate::pricing::refresh(&state.root).await.err()
+    } else {
+        None
+    };
+    let mut catalog = crate::pricing::catalog(&state.root);
+    if let Some(error) = error {
+        catalog["warning"] = json!(error);
+    }
+    Ok(catalog)
+}
+#[tauri::command]
+fn keeper_save_prices(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<Runtime>>,
+    selection: Value,
+) -> Result<Value> {
+    trusted(&window)?;
+    let saved = crate::pricing::save(&state.root, &selection)?;
+    let mut value = state.state()?;
+    value["priceImportRecovered"] = saved["recovered"].clone();
+    Ok(value)
 }
 #[tauri::command]
 async fn keeper_stop_all(
@@ -203,6 +255,9 @@ pub fn run() {
             keeper_state,
             keeper_save,
             keeper_model_rules,
+            keeper_history,
+            keeper_prices,
+            keeper_save_prices,
             keeper_install,
             keeper_stop_all,
             keeper_update,

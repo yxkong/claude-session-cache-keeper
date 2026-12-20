@@ -1,6 +1,8 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { defaults, fresh, configure, mainStarted, mainAnswered, mainFinished, due, beginAttempt, finishAttempt, validatePolicy, validateModelRules } from './policy'
+import { defaults, limits, POLL_MS, fresh, configure, mainStarted, mainAnswered, mainFinished, due, beginAttempt, finishAttempt, validatePolicy, validateModelRules, withinCacheWindow } from './policy'
 import type { State, Usage, Policy } from './policy'
+import { createHistory, historyUsage } from './history'
+import type { History } from './history'
 
 type Runtime = {
   state: State; root: string; id: string; sessionId: string; project: string; model: string; sessionModel: string;
@@ -9,6 +11,7 @@ type Runtime = {
   reconnecting: boolean; binding: Promise<void> | null; generation: number;
   automatic: boolean; autoStopped: boolean;
   modelOptions: string[]; modelOptionsStatus: 'available' | 'unavailable'; modelOptionsAt: number;
+  history: History | null; historyError: string;
 }
 const clean = (text: string) => text.replace(/[\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)
 const safe = (text: string) => text.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128)
@@ -16,13 +19,17 @@ const safe = (text: string) => text.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128
 async function publish($: EngineInterface, r: Runtime) {
   r.writing = r.writing.catch(() => {}).then(async () => {
     await $.fs.write(`${r.root}/sessions/${r.id}.json`, JSON.stringify({
-      schema: 1, bridgeProtocol: 1, capabilities: { customAttemptBudget: true, autoModelRules: true, autoModelPolicy: true, modelOptions: true }, pluginVersion: '0.3.0', id: r.id, sessionId: r.sessionId, project: r.project, model: r.model,
+      schema: 1, bridgeProtocol: 1, capabilities: { customAttemptBudget: true, autoModelRules: true, autoModelPolicy: true, modelOptions: true, sessionHistory: true, maxIntervalSeconds: limits.maxSeconds }, pluginVersion: '0.4.0', id: r.id, sessionId: r.sessionId, project: r.project, model: r.model,
       configuredModel: r.sessionModel, modelOptions: r.modelOptions, modelOptionsStatus: r.modelOptionsStatus,
       title: r.title, surface: r.surface, heartbeat: await $.clock.now(), active: !r.ended,
-      controlRevision: r.revision, autoEnabled: r.automatic && r.state.enabled, ...r.state,
+      controlRevision: r.revision, autoEnabled: r.automatic && r.state.enabled, historyError: r.historyError, ...r.state,
     }))
   })
   return r.writing
+}
+async function record($: EngineInterface, r: Runtime, kind: string, at: number, detail: Record<string, unknown> = {}) {
+  try { await r.history?.record(kind, at, { model: r.model, configuredModel: r.sessionModel, ...detail }) }
+  catch { r.historyError = '部分历史记录未能保存，累计用量与费用可能不完整。' }
 }
 async function readModelOptions($: EngineInterface, r: Runtime, now: number) {
   if (r.modelOptionsAt && now < r.modelOptionsAt + 30_000) return
@@ -92,6 +99,8 @@ async function runAttempt($: EngineInterface, r: Runtime, at: number) {
   const epoch = beginAttempt(state)
   let sentAt = at
   let usage: Usage | null = null
+  const history = r.history, model = r.model, configuredModel = r.sessionModel
+  let requestId = '', sent = false
   try {
     // Publish the counted attempt before spending. A broken bridge fails closed.
     await publish($, r)
@@ -100,10 +109,23 @@ async function runAttempt($: EngineInterface, r: Runtime, at: number) {
     if (!await ensureSession($, r)) { state.inFlight = false; return }
     sentAt = await $.clock.now()
     if (r.state !== state || epoch !== state.epoch || !state.enabled || state.busy || r.ended
-      || sentAt >= state.lastCacheAt + 285_000) { state.inFlight = false; return }
+      || !withinCacheWindow(state, sentAt)) { state.inFlight = false; return }
+    if (!history) throw new Error('History unavailable')
+    // Persist before spending. Each connection owns its immutable event names.
+    requestId = await history.record('keepalive-start', sentAt, { model, configuredModel })
+    sentAt = await $.clock.now()
+    if (r.state !== state || epoch !== state.epoch || !state.enabled || state.busy || r.ended || !withinCacheWindow(state, sentAt)) {
+      await history.record('keepalive-result', sentAt, { requestId, model, configuredModel, status: 'cancelled', eligible: false, usage: { input: 0, read: 0, write: 0, output: 0 } })
+      state.inFlight = false; return
+    }
+    sent = true
     const result: any = await $.model.fork({ prompt: 'Reply with exactly: ok. Do not explain or perform any task.' })
     if (result && result.isAnswered !== false) usage = result.usage ?? null
   } catch { /* No retry: a failed send still consumes one attempt. */ }
+  if (requestId) {
+    try { await history!.record('keepalive-result', sentAt, { requestId, model, configuredModel, usage: historyUsage(usage), eligible: r.state === state && epoch === state.epoch && !r.ended, status: !usage ? 'error' : usage.cache_read_input_tokens >= state.cacheTokens * 0.9 && usage.cache_read_input_tokens > 0 && usage.cache_creation_input_tokens < usage.cache_read_input_tokens * 0.1 ? 'hit' : 'miss' }) }
+    catch { r.historyError = '保活结果未能保存，费用按未知处理；已停止本轮。'; state.stopped = 'error' }
+  } else if (!sent) { r.historyError = '历史记录无法保存，未发送保活请求。' }
   if (r.state !== state) { state.inFlight = false; return }
   finishAttempt(state, usage, sentAt, epoch, Math.random)
   await publish($, r).catch(() => {})
@@ -129,6 +151,7 @@ async function bind($: EngineInterface, r: Runtime, surface: string | null) {
     r.ended = true; r.reconnecting = true
     configure(r.state, r.state.policy, false, await $.clock.now(), Math.random)
     await publish($, r)
+    await record($, r, 'end', await $.clock.now())
   }
   const sessionId = await $.session.id()
   const project = await $.session.cwd()
@@ -146,10 +169,13 @@ async function bind($: EngineInterface, r: Runtime, surface: string | null) {
   r.modelOptions = []; r.modelOptionsStatus = 'unavailable'; r.modelOptionsAt = 0
   r.id = `${safe(sessionId)}-${now.toString(36)}-${Math.floor(Math.random() * 0x100000000).toString(36)}`
   r.title = clean(messages.find(m => m.role === 'user' && m.text.trim())?.text || r.project.split('/').pop() || r.sessionId)
+  r.historyError = ''
+  r.history = createHistory($, root, { connectionId: r.id, sessionId, project, title: clean(project.split(/[\\/]/).pop() || sessionId), model, configuredModel: model })
+  await record($, r, 'start', now)
   await readControl($, r, now)
   await readModelOptions($, r, now)
   await publish($, r)
-  if (generation === r.generation && !r.ended) r.timer = $.clock.every(2000, () => { void tick($, r) })
+  if (generation === r.generation && !r.ended) r.timer = $.clock.every(POLL_MS, () => { void tick($, r) })
 }
 async function ensureSession($: EngineInterface, r: Runtime): Promise<boolean> {
   if (!r.id || (r.ended && !r.reconnecting)) return false
@@ -169,6 +195,7 @@ export const register: Register = on => {
     revision: '', ended: false, polling: false, timer: null, writing: Promise.resolve(), hadStep: false, cacheInvalidated: false,
     turnId: null, reconnecting: false, binding: null, generation: 0, automatic: false, autoStopped: false,
     modelOptions: [], modelOptionsStatus: 'unavailable', modelOptionsAt: 0,
+    history: null, historyError: '',
   }
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -202,7 +229,14 @@ export const register: Register = on => {
       mainStarted(state, at)
     }
     const epoch = state.epoch
-    const result = yield* next(e)
+    const history = main ? r.history : null, configuredModel = r.sessionModel
+    let result
+    try { result = yield* next(e) }
+    catch (error) {
+      if (history) { try { await history.record('request', at, { model: e.model, configuredModel, usage: null }) } catch { r.historyError = '正常请求历史未能保存。' } }
+      throw error
+    }
+    if (history) { try { await history.record('request', at, { model: e.model, configuredModel, usage: historyUsage(result.usage) }) } catch { r.historyError = '正常请求历史未能保存。' } }
     if (main && r.state === state && !r.ended && state.epoch === epoch) {
       mainAnswered(state, result.usage, at); await publish($, r)
     }
@@ -221,6 +255,7 @@ export const register: Register = on => {
       await readControl($, r, now, e.usage.model)
       if (r.state !== state || r.turnId !== turnId || r.ended) return result
       mainStarted(state, at); mainAnswered(state, e.usage, at)
+      await record($, r, 'request', at, { usage: historyUsage(e.usage) })
     }
     r.hadStep = false; r.turnId = null
     mainFinished(r.state, now, Math.random)
@@ -237,11 +272,12 @@ export const register: Register = on => {
     r.ended = true; r.timer?.cancel(); r.timer = null
     r.reconnecting = e.reason === 'clear' || e.reason === 'resume'
     r.turnId = null
+    await record($, r, 'end', await $.clock.now())
     configure(r.state, r.state.policy, false, await $.clock.now(), Math.random)
     await publish($, r).catch(() => {})
     // Keep only an identity watcher across clear/resume; it cannot send while
     // the old ID remains current. An actual exit leaves no timer behind.
-    if (r.reconnecting) r.timer = $.clock.every(2000, () => { void tick($, r) })
+    if (r.reconnecting) r.timer = $.clock.every(POLL_MS, () => { void tick($, r) })
     return next(e)
   })
   on('session.append', { door: 'notice' }, async ($, e, next) => {
@@ -252,6 +288,7 @@ export const register: Register = on => {
       // Turn totals can include pre-compaction requests. Only a subsequent
       // turn.step may establish a new cache clock for this ongoing turn.
       r.cacheInvalidated = true
+      await record($, r, 'cache-reset', await $.clock.now())
       due(state, await $.clock.now())
       await publish($, r)
     }

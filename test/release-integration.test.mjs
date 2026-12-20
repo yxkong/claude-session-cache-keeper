@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {BridgeRepository} from './native-bridge.mjs';
 import {releaseAssets} from '../scripts/lib/release-assets.mjs';
 import {PLUGIN_FILES,validateBundle,validateCatalog} from '../app/core/release-contract.mjs';
-test('Tauri installers produce a legacy-readable catalog and a complete eight-file connector bundle',async t=>{
+test('Tauri installers produce a legacy-readable catalog and the complete whitelisted connector bundle',async t=>{
  const root=await fs.mkdtemp(path.resolve('.tmp/release-test-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const sourceRoot=path.join(root,'source'),pkg={version:'0.5.0'},pluginVersion='0.3.0';
  for(const name of [...PLUGIN_FILES,'release-config.json']){
@@ -23,8 +23,8 @@ test('Tauri installers produce a legacy-readable catalog and a complete eight-fi
  assert.equal(catalog.app.assets.find(a=>a.file.endsWith('.AppImage')).arch,'x64');assert.equal(catalog.app.assets.find(a=>a.file.endsWith('.deb')).platform,'linux');
  const bytes=await fs.readFile(path.join(root,catalog.plugin.file));assert.equal(createHash('sha256').update(bytes).digest('hex'),catalog.plugin.sha256);
  const consumer=new BridgeRepository({roots:[path.join(root,'isolated')],transcriptsRoot:path.join(root,'transcripts')});t.after(()=>consumer.close());
- assert.equal(await consumer.request({method:'validateCatalog',catalog}),true);assert.equal(await consumer.request({method:'validateBundle',bundle:JSON.parse(bytes),expected:catalog.plugin}),8);
- const files=validateBundle(JSON.parse(bytes),catalog.plugin);assert.equal(files.size,8);assert.equal(files.get('plugin/hooks/register.ts').toString(),await fs.readFile(path.join(sourceRoot,'plugin/hooks/register.ts'),'utf8'));
+ assert.equal(await consumer.request({method:'validateCatalog',catalog}),true);assert.equal(await consumer.request({method:'validateBundle',bundle:JSON.parse(bytes),expected:catalog.plugin}),PLUGIN_FILES.length);
+ const files=validateBundle(JSON.parse(bytes),catalog.plugin);assert.equal(files.size,PLUGIN_FILES.length);assert.equal(files.get('plugin/hooks/register.ts').toString(),await fs.readFile(path.join(sourceRoot,'plugin/hooks/register.ts'),'utf8'));
  const feed=JSON.parse(await fs.readFile(path.join(root,'tauri-latest.json'),'utf8'));assert.equal(feed.version,pkg.version);assert.deepEqual(Object.keys(feed.platforms).sort(),['darwin-aarch64','darwin-x86_64','linux-x86_64','windows-x86_64']);
  const local={...JSON.parse(bytes),version:'0.3.0-local.1'};assert.throws(()=>validateBundle(local),/版本/);
 });

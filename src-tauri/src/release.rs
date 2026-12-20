@@ -388,7 +388,7 @@ mod tests {
         let mut b = json!({"schema":1,"version":"0.2.2","minAppVersion":"0.3.0","bridgeProtocol":1,"files":plugin_files().map(|name|{
             let data=match name{"plugin/.claude-plugin/plugin.json"=>r#"{"name":"session-cache-keeper","version":"0.2.2"}"#,".claude-plugin/marketplace.json"=>r#"{"name":"yxkong-cache-tools","plugins":[{"name":"session-cache-keeper","source":"./plugin"}]}"#,"plugin/hooks/register.ts"=>"pluginVersion: '0.2.2'",_=>"synthetic"};json!({"path":name,"data":STANDARD.encode(data)})
         }).collect::<Vec<_>>()});
-        assert_eq!(bundle(&b, None).unwrap().len(), 8);
+        assert_eq!(bundle(&b, None).unwrap().len(), 9);
         let original = b.clone();
         b["files"][0]["path"] = json!("../../settings.json");
         assert!(bundle(&b, None).is_err());

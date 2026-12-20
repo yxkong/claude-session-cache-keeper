@@ -8,12 +8,23 @@ export function validateModelRules(value: unknown): value is ModelRules {
     && (rules.policy === undefined || validatePolicy(rules.policy))
     && rules.models.every(model => typeof model === 'string' && model.length > 0 && model.length <= 256 && !/[\s\x00-\x1f\x7f]/.test(model))
 }
-export type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
+export type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number; cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number } }
+export function validUsage(value: unknown): value is Usage {
+  const usage = value as Usage | null
+  return Boolean(usage) && ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+    .every(key => Number.isSafeInteger(usage![key as keyof Usage]) && usage![key as keyof Usage] >= 0)
+}
 export const defaults: Policy = { minSeconds: 260, maxSeconds: 280, maxAttempts: 6, minCachedTokens: 0 }
 // Exported to the build-time Rust contract generator; this remains the sole owner.
-export const limits = { minSeconds: 30, maxSeconds: 280, maxCachedTokens: 10_000_000 }
+export const limits = { minSeconds: 30, maxSeconds: 295, maxCachedTokens: 10_000_000 }
 export const TTL_MS = 300_000
-const SAFETY_MS = 15_000
+export const POLL_MS = 2_000
+export const withinCacheWindow = (s: State, at: number) => {
+  // Keep the original 15-second margin for ordinary settings. Only an explicit
+  // longer interval narrows it, leaving room for one poll and the final recheck.
+  const safety = Math.min(15_000, TTL_MS - s.policy.maxSeconds * 1000 - POLL_MS - 1000)
+  return s.lastCacheAt > 0 && at < s.lastCacheAt + TTL_MS - safety
+}
 export type Phase = 'off' | 'waiting' | 'working' | 'scheduled' | 'sending' | 'limit' | 'expired' | 'tokens' | 'miss' | 'error'
 export type State = {
   enabled: boolean; policy: Policy; attempts: number; nextAt: number; lastCacheAt: number;
@@ -44,7 +55,7 @@ function plan(s: State, now: number, random: () => number) {
   if (s.attempts >= s.policy.maxAttempts) { s.phase = 'limit'; s.nextAt = 0; return }
   if (!s.lastCacheAt || !s.cacheTokens) { s.phase = 'waiting'; s.nextAt = 0; return }
   if (s.cacheTokens < s.policy.minCachedTokens) { s.phase = 'tokens'; s.nextAt = 0; return }
-  if (now >= s.lastCacheAt + TTL_MS - SAFETY_MS) { s.phase = 'expired'; s.nextAt = 0; return }
+  if (!withinCacheWindow(s, now)) { s.phase = 'expired'; s.nextAt = 0; return }
   if (!s.nextAt) {
     const fraction = Math.max(0, Math.min(0.999999999, random()))
     const seconds = s.policy.minSeconds + Math.floor(fraction * (s.policy.maxSeconds - s.policy.minSeconds + 1))
@@ -84,7 +95,7 @@ export function beginAttempt(s: State): number {
 export function finishAttempt(s: State, u: Usage | null, startedAt: number, epoch: number, random: () => number) {
   s.inFlight = false
   if (epoch !== s.epoch) return
-  if (!u || !Object.values(u).every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0)) {
+  if (!validUsage(u)) {
     s.stopped = 'error'; plan(s, startedAt, random); return
   }
   s.readTokens += u.cache_read_input_tokens; s.writeTokens += u.cache_creation_input_tokens; s.outputTokens += u.output_tokens

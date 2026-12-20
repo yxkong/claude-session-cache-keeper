@@ -1,12 +1,14 @@
 # Source map
 
-项目：CacheKeeper / claude-session-cache-keeper；类型：engineering；应用版本：0.5.0；连接插件：0.3.0。
+项目：CacheKeeper / claude-session-cache-keeper；类型：engineering；应用版本：0.6.0；连接插件：0.4.0。
 
 - `docs/contract.md`：用户行为、平台与验收边界。
 - `docs/updates.md`、`release-config.json`：更新行为、发布配置与兼容边界。
 - `plugin/hooks/policy.ts`：保活状态机及参数。
 - `plugin/hooks/register.ts`：Claude 执行器桥接与会话生命周期。
 - `src-tauri/src/bridge.rs`：会话、标题、控制校验和原子写入。
+- `src-tauri/src/history.rs`、`plugin/hooks/history.ts`：持久事件账本、逻辑会话归并及收益归因。
+- `src-tauri/src/pricing.rs`、`app/core/model-prices.json`：用户选择的公开价格导入、缺价与阶梯计算；`scripts/import-model-prices.py` 可复现内置快照。
 - `src-tauri/src/models.rs`：只读 Claude 当前应用配置中的模型列表，不读取网关模型接口。
 - `scripts/release-version.mjs`：应用/插件版本统一准备与发布门禁。
 - `src-tauri/src/installer.rs`：CLI 发现、安装及迁移恢复。

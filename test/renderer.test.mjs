@@ -9,18 +9,20 @@ async function until(check) {
   const end = Date.now() + 2000;
   while (!await check()) { if (Date.now() > end) throw new Error('Renderer condition timed out'); await new Promise(r => setTimeout(r, 10)); }
 }
-async function view(t,{demo=true,guideSeen=true,completeGuideError=null,updates=null,snapshot={},modelCatalog={models:[],source:'unavailable'},update=async()=>{throw new Error('No real update in component tests');}}={}) {
+async function view(t,{demo=true,guideSeen=true,completeGuideError=null,updates=null,snapshot={},historyEvents=[],pricingCatalog=null,modelCatalog={models:[],source:'unavailable'},update=async()=>{throw new Error('No real update in component tests');}}={}) {
   const dir = await fs.mkdtemp(path.resolve('.tmp/renderer-test-'));
   await fs.mkdir(path.join(dir, 'sessions'), { recursive: true });
   const policy = { minSeconds: 260, maxSeconds: 280, maxAttempts: 6, minCachedTokens: 0 };
   for (const id of ['a', 'b']) await fs.writeFile(path.join(dir, 'sessions', id + '.json'), JSON.stringify({ schema: 1, id, sessionId: `SID-${id}`, pluginVersion: '0.2.0', title: id === 'a' ? '会话 A' : '会话 B', project: '/synthetic/project', model: 'model-test', active: true, heartbeat: Date.now(), enabled: false, controlRevision: '', policy, attempts: 0, nextAt: 0, lastCacheAt: 0, cacheTokens: 0, phase: 'off', readTokens: 0, writeTokens: 0, outputTokens: 0, lastHit: null }));
   if(Object.keys(snapshot).length)for(const id of ['a','b']){const f=path.join(dir,'sessions',id+'.json'),row=JSON.parse(await fs.readFile(f,'utf8'));await fs.writeFile(f,JSON.stringify({...row,...snapshot}));}
+  if(pricingCatalog)await fs.writeFile(path.join(dir,'price-catalog.json'),JSON.stringify(pricingCatalog));
+  if(historyEvents.length){await fs.mkdir(path.join(dir,'history'));for(const event of historyEvents){await fs.writeFile(path.join(dir,'history',event.id+'.json'),JSON.stringify(event));await fs.writeFile(path.join(dir,'history',event.id+'.commit'),JSON.stringify({id:event.id}));}}
   const repo = new BridgeRepository({ roots: [dir], transcriptsRoot: path.join(dir,'transcripts') });
   let stateCalls=0;
-  const state = async () => { const sessions=await repo.refresh(); stateCalls++; return {sessions,modelRules:await repo.modelRules(),modelCatalog,warnings:[],version:'0.4.0',platform:'darwin',demo,updates,guideSeen}; };
+  const state = async () => { const sessions=await repo.refresh(); stateCalls++; return {sessions,prices:await repo.priceBook(),modelRules:await repo.modelRules(),modelCatalog,warnings:[],version:'0.4.0',platform:'darwin',demo,updates,guideSeen}; };
   const dom = new JSDOM(await fs.readFile('app/renderer/index.html', 'utf8'), { runScripts: 'outside-only', url: 'https://synthetic.invalid/' });
   const calls = [], supportCalls=[]; const events={};
-  dom.window.cacheKeeper = { state, saveModelRules:async rules=>{await repo.saveModelRules(rules);return state();}, update:async action=>{updates=await update(action);return updates;},save: async (id, input) => { calls.push({ id, input }); await repo.save(id, input); return state(); }, completeGuide:async()=>{supportCalls.push('complete-guide');if(completeGuideError)throw new Error(completeGuideError);guideSeen=true;},onShowHelp:fn=>{events.help=fn;},onShowAbout:fn=>{events.about=fn;},openResource:async resource=>{supportCalls.push(resource);},copyWechat:async()=>{supportCalls.push('copy-wechat');},copyReload: async () => {supportCalls.push('copy-reload');}, install: async () => { supportCalls.push('install');throw new Error('No real installation in renderer tests'); }, openDocs: async () => {} };
+  dom.window.cacheKeeper = { state, history:(project,session,before)=>repo.history(project,session,before),prices:()=>repo.prices(),savePrices:async selection=>{await repo.savePrices(selection);return state();},saveModelRules:async rules=>{await repo.saveModelRules(rules);return state();}, update:async action=>{updates=await update(action);return updates;},save: async (id, input) => { calls.push({ id, input }); await repo.save(id, input); return state(); }, completeGuide:async()=>{supportCalls.push('complete-guide');if(completeGuideError)throw new Error(completeGuideError);guideSeen=true;},onShowHelp:fn=>{events.help=fn;},onShowAbout:fn=>{events.about=fn;},openResource:async resource=>{supportCalls.push(resource);},copyWechat:async()=>{supportCalls.push('copy-wechat');},copyReload: async () => {supportCalls.push('copy-reload');}, install: async () => { supportCalls.push('install');throw new Error('No real installation in renderer tests'); }, openDocs: async () => {} };
   dom.window.eval(await fs.readFile('dist/renderer/renderer.js','utf8'));
   t.after(async () => { dom.window.close(); await repo.close(); await fs.rm(dir, { recursive: true, force: true }); });
   await until(() => dom.window.document.querySelector('[data-session-id="SID-a"]'));
@@ -221,4 +223,52 @@ test('opening prefetched updates preserves verified packages without checking an
  const v=await view(t,{demo:false,updates,update:async action=>{actions.push(action);return updates;}});
  assert.equal(v.$('updates').textContent,'安装更新');v.$('updates').click();
  assert.equal(v.$('updates-dialog').open,true);assert.deepEqual(actions,[]);assert.equal(v.$('app-apply').disabled,false);
+});
+
+const ledgerEvents=()=>{
+ const event=(n,kind,seconds,extra={})=>({schema:1,id:`H_${n}`,connectionId:'H',sequence:n,sessionId:'SID-a',project:'/synthetic/project',title:'会话 A',model:'model-test',configuredModel:'model-test',kind,at:1_000_000+seconds*1000,...extra});
+ const normal={input:10,read:100000,write:0,output:5};
+ return [event(1,'start',0),event(2,'request',0,{usage:normal}),event(3,'keepalive-start',270,{requestId:'H_3'}),event(4,'keepalive-result',270,{requestId:'H_3',status:'hit',eligible:true,usage:{input:2,read:100000,write:0,output:1}}),event(5,'request',310,{usage:normal}),event(6,'end',320)];
+};
+const priceCatalogue=()=>({schema:1,revision:'synthetic-test',source:'models.dev',models:[
+ {key:'provider/test',providerId:'provider',providerName:'Synthetic Provider',modelId:'test',name:'Test model',rates:{input:2,output:10,cacheRead:0.2,cacheWrite:2.5},tiers:[]},
+ {key:'provider/free',providerId:'provider',providerName:'Synthetic Provider',modelId:'free',name:'Free <img src=x>',rates:{input:0,output:0,cacheRead:0,cacheWrite:0},tiers:[]},
+ {key:'provider/sparse',providerId:'provider',providerName:'Synthetic Provider',modelId:'sparse',name:'Unknown cache rates',rates:{input:2,output:10},tiers:[]}
+]});
+function pick(v,id,value){v.$(id).value=value;v.$(id).dispatchEvent(new v.dom.window.Event('change',{bubbles:true}));}
+
+test('user-selected provider prices persist and the Rust ledger computes attributable net savings',async t=>{
+ const v=await view(t,{historyEvents:ledgerEvents(),pricingCatalog:priceCatalogue()});
+ assert.equal(v.$('history-cost').textContent,'未知');
+ v.$('prices').click();await until(()=>v.$('price-candidate').options.length>1);
+ assert.equal(v.$('price-save').disabled,true,'the directory must not automatically choose a price for a Claude alias');
+ pick(v,'price-provider','provider');pick(v,'price-candidate','provider/test');
+ assert.equal(v.$('price-target').value,'model-test');assert.equal(v.$('price-input').value,'2');
+ v.$('price-save').click();await until(()=>v.$('price-feedback').textContent.includes('已导入'));
+ assert.match(v.$('history-cost').textContent,/0\.020014/);assert.match(v.$('history-net').textContent,/0\.209986/);
+ assert.equal(v.calls.length,0,'importing prices cannot enable or modify session controls');
+ const saved=JSON.parse(await fs.readFile(path.join(v.dir,'prices.json'),'utf8'));
+ assert.equal(saved.profiles[0].model,'model-test');assert.equal(saved.profiles[0].providerName,'Synthetic Provider');
+ await until(()=>v.$('history-rows').rows.length===6);
+ assert.match(v.$('history-rows').textContent,/100,000 token/);
+ const before=v.stateCalls();v.field('price-input',13);v.$('refresh').click();await until(()=>v.stateCalls()>before);
+ assert.equal(v.$('price-input').value,'13','normal refresh preserves an unsubmitted price draft');
+});
+test('zero and missing cache prices stay distinct and directory labels are inert text',async t=>{
+ const v=await view(t,{historyEvents:ledgerEvents(),pricingCatalog:priceCatalogue()});
+ v.$('prices').click();await until(()=>v.$('price-candidate').options.length>1);
+ pick(v,'price-candidate','provider/free');assert.equal(v.$('price-cacheRead').value,'0');
+ assert.equal(v.$('prices-dialog').querySelector('img'),null);
+ v.$('price-save').click();await until(()=>v.$('price-feedback').textContent.includes('已导入'));
+ assert.match(v.$('history-net').textContent,/0\.0000/);
+ pick(v,'price-candidate','provider/sparse');assert.equal(v.$('price-cacheRead').value,'');
+ v.$('price-save').click();await until(()=>v.$('history-cost').textContent==='未知');
+ assert.equal(v.$('history-net').textContent,'未知');assert.equal(v.calls.length,0);
+});
+test('295-second drafts are accepted only by capable executors and expose the reduced margin',async t=>{
+ const v=await view(t,{snapshot:{capabilities:{customAttemptBudget:true,maxIntervalSeconds:295}}});
+ v.field('minimum',290);v.field('maximum',295);
+ assert.equal(v.$('maximum').max,'295');assert.equal(v.$('save').disabled,false);assert.match(v.$('validation').textContent,/余量/);
+ v.$('save').click();await until(()=>v.calls.length===1 && !v.$('save').disabled);
+ assert.equal((await v.control('a')).policy.maxSeconds,295);
 });

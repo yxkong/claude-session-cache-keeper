@@ -16,4 +16,5 @@ for(const p of packages.values()){if(!p.source||!active.has(p.id))continue;const
 for(const name of ['semver','@tauri-apps/api']){const dir=path.join('node_modules',name);for(const file of await fs.readdir(dir)){if(/^LICENSE(?:$|[._-])/i.test(file))await fs.copyFile(path.join(dir,file),path.join(out,name.replaceAll('/','-')+'-'+file));}}
 await fs.writeFile(path.join(out,'inventory.json'),JSON.stringify(inventory,null,2)+'\n');
 for(const n of ['LICENSE','THIRD_PARTY_NOTICES.md'])await fs.copyFile(n,path.join(out,n));
+await fs.copyFile('app/core/model-prices.LICENSE.txt',path.join(out,'models.dev-LICENSE.txt'));
 console.log(`Collected license metadata for ${inventory.length} locked Rust packages and semver.`);

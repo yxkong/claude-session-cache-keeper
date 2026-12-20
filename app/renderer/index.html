@@ -9,14 +9,14 @@
 </head>
 <body>
   <header class="app-header" data-tauri-drag-region>
-    <div class="header-actions"><span class="live-badge"><i></i><span id="connection-count">正在读取会话</span></span><button id="model-rules" class="secondary">保活设置</button><button id="updates" class="secondary">检查更新</button><button id="install" class="secondary">安装连接插件</button></div>
+    <div class="header-actions"><span class="live-badge"><i></i><span id="connection-count">正在读取会话</span></span><button id="model-rules" class="secondary">保活设置</button><button id="prices" class="secondary">模型价格</button><button id="updates" class="secondary">检查更新</button><button id="install" class="secondary">安装连接插件</button></div>
   </header>
   <main>
     <aside class="sidebar">
 <div class="identity sidebar-brand"><img src="logo.png" alt="CacheKeeper 鱼形循环标识"><div><div class="wordmark"><h1>CacheKeeper</h1><span>by yxkong</span></div><p>只续热你选中的会话</p></div></div>
       <div class="section-title"><h2>会话</h2><button id="refresh" class="icon-button" aria-label="刷新会话" title="刷新">↻</button></div>
       <input id="search" type="search" placeholder="搜索会话或项目" aria-label="搜索会话或项目">
-      <label class="offline-option"><input id="offline" type="checkbox">显示离线会话</label>
+      <label class="offline-option"><input id="offline" type="checkbox">显示历史会话</label>
       <div id="sessions" class="sessions" role="list" aria-label="会话列表"></div>
       <div class="sidebar-foot status-legend" aria-label="会话连接状态说明" title="颜色表示连接与工作状态；保活结果见所选会话详情"><span><i class="session-dot working"></i>工作中</span><span><i class="session-dot online"></i>在线</span><span><i class="session-dot"></i>离线</span></div>
     </aside>
@@ -27,9 +27,16 @@
         <div class="session-meta"><span id="model"></span><span id="executor"></span><span id="session-id"></span></div>
         <div id="context-note" class="context-note"></div>
         <div class="status-strip"><div><span class="small-label">本轮尝试</span><strong id="attempts">0 / 6</strong></div><div><span class="small-label">下一次续热</span><strong id="countdown">—</strong></div><div class="status-note" id="last-result">尚无续热结果</div></div>
+        <section class="usage-card ledger-card" aria-labelledby="history-title">
+          <div class="card-heading"><h3 id="history-title">会话累计与保活历史</h3><button id="history-prices" class="text-button">导入模型价格</button></div>
+          <p id="history-period" class="ledger-muted"></p>
+          <div class="ledger-metrics"><div><span>累计保活</span><strong id="history-attempts">—</strong><small id="history-hits"></small></div><div><span>保活费用估算</span><strong id="history-cost">未知</strong></div><div><span>避免重建费用估算</span><strong id="history-avoided">未知</strong></div><div><span id="history-net-label">估算净节省</span><strong id="history-net">未知</strong></div></div>
+          <p id="history-pricing-note" class="ledger-muted"></p><p id="history-warning" class="ledger-warning" role="status"></p>
+          <details id="history-details"><summary>查看保活与正常请求记录</summary><p class="ledger-muted">净节省只计入保活延长缓存后，被后续正常请求复用的估算收益，再扣除所有保活费用。自然命中不计收益；没有复用时为净支出。</p><div class="history-table-wrap"><table class="history-table"><thead><tr><th>请求时间</th><th>事件</th><th>模型</th><th>输入 / 缓存读 / 写 / 输出</th><th>费用估算</th><th>避免重建估算</th></tr></thead><tbody id="history-rows"></tbody></table></div><p id="history-empty" class="ledger-muted">尚无持久历史记录。</p><p id="history-error" class="ledger-warning" role="status"></p><button id="history-more" class="secondary" hidden>加载更早记录</button></details>
+        </section>
         <section class="settings-card"><div class="card-heading"><h3>本条会话的设置</h3><span>保存配置不会开启其他会话</span></div>
           <form id="policy-form">
-            <div class="field-row"><label for="minimum">随机保活间隔<small>缓存按 5 分钟处理</small></label><div class="interval-input"><input id="minimum" type="number" min="30" max="280" step="1" required aria-label="最短间隔秒数"><span>～</span><input id="maximum" type="number" min="30" max="280" step="1" required aria-label="最长间隔秒数"><span>秒</span></div></div>
+            <div class="field-row"><label for="minimum">随机保活间隔<small>缓存按 5 分钟处理</small></label><div class="interval-input"><input id="minimum" type="number" min="30" max="295" step="1" required aria-label="最短间隔秒数"><span>～</span><input id="maximum" type="number" min="30" max="295" step="1" required aria-label="最长间隔秒数"><span>秒</span></div></div>
             <div class="field-row"><label for="maximum-attempts">每段空闲最多尝试<small>建议 6 次；正常请求会重新计数</small></label><div class="number-input"><input id="maximum-attempts" type="number" min="1" step="1" required aria-label="最大尝试次数"><span>次</span></div></div>
             <div class="field-row"><label for="token-threshold">最小缓存规模<small>0 表示不设门槛</small></label><div class="number-input wide"><input id="token-threshold" type="number" min="0" max="10000000" step="1" required aria-label="最小缓存 token"><span>token</span></div></div>
             <div id="validation" class="validation" role="alert"></div>
@@ -37,11 +44,27 @@
           </form>
         </section>
         <section class="usage-card"><div class="card-heading"><h3>本轮续热用量</h3><span>实际 token，按你的 API 账单计费</span></div><div class="metrics"><div><span>缓存规模</span><strong id="cache-size">0</strong></div><div><span>缓存读取</span><strong id="cache-reads">0</strong></div><div><span>缓存写入</span><strong id="cache-writes">0</strong></div><div><span>模型输出</span><strong id="outputs">0</strong></div></div></section>
+
         <p class="cost-note">达到次数上限、错过窗口、失败或未命中时停止本轮。已发出的请求无法撤回。</p>
       </div>
     </section>
   </main>
   <div id="notice" class="notice" role="status" hidden></div>
+  <dialog id="prices-dialog" class="support-dialog prices-dialog" aria-labelledby="prices-title">
+    <div class="support-heading"><h2 id="prices-title">模型价格</h2><button id="prices-close" class="text-button">关闭</button></div>
+    <p class="support-description">为 Claude 中的模型选择实际提供商和目录模型，确认单价后导入。所有单价均为 USD / 百万 token；未上报缓存 TTL 拆分时按所选五分钟写入价估算。</p>
+    <p id="price-source" class="ledger-muted">models.dev</p>
+    <form id="prices-form">
+      <label class="price-label" for="price-target">应用到本机模型 ID</label><input id="price-target" list="price-target-options" aria-label="应用价格的模型 ID" autocomplete="off" required><datalist id="price-target-options"></datalist>
+      <p id="price-current" class="ledger-muted"></p><button id="price-load-saved" type="button" class="text-button" hidden>载入已保存价格</button><div class="price-catalogue-controls"><div><label class="price-label" for="price-provider">提供商</label><select id="price-provider" aria-label="价格提供商"><option value="">全部提供商</option></select></div><div><label class="price-label" for="price-search">搜索目录模型</label><input id="price-search" type="search" placeholder="模型名称或 ID" aria-label="搜索价格目录"></div><button type="button" id="price-refresh" class="secondary">刷新 models.dev</button></div>
+      <label class="price-label" for="price-candidate">目录模型</label><select id="price-candidate" aria-label="价格目录模型"><option value="">请选择目录模型</option></select><p id="price-count" class="ledger-muted"></p>
+      <div class="price-fields">
+        <label>输入<input id="price-input" type="number" min="0" step="any" placeholder="未知" aria-label="输入单价"></label><label>输出<input id="price-output" type="number" min="0" step="any" placeholder="未知" aria-label="输出单价"></label><label>缓存读取<input id="price-cacheRead" type="number" min="0" step="any" placeholder="未知" aria-label="缓存读取单价"></label><label>缓存写入（5 分钟）<input id="price-cacheWrite" type="number" min="0" step="any" placeholder="未知" aria-label="缓存写入单价"></label><label>缓存写入（1 小时）<input id="price-cacheWrite1h" type="number" min="0" step="any" placeholder="未知" aria-label="一小时缓存写入单价"></label><label>单价倍率<input id="price-multiplier" type="number" min="0" step="any" value="1" aria-label="单价倍率"></label>
+      </div><p id="price-tier-note" class="ledger-muted"></p>
+      <p class="ledger-muted">仅导入价格，不会更改 Claude 的模型或接口。该映射应用于所有使用此模型 ID 的会话；实际模型 ID 的价格优先，其次使用会话配置别名。按当前导入价格重算历史估算，原始用量记录保留。</p>
+      <p id="price-feedback" class="ledger-warning" role="status"></p><div class="support-actions"><button id="price-save" type="submit" class="primary" disabled>导入并计算</button></div>
+    </form>
+  </dialog>
   <dialog id="guide-dialog" class="support-dialog guide-dialog" aria-labelledby="guide-title" aria-describedby="guide-description">
     <div class="support-heading"><span class="support-kicker">CACHEKEEPER · 使用引导</span><button id="guide-skip" class="text-button">暂时跳过</button></div>
     <ol class="guide-steps" aria-label="使用步骤">
@@ -98,7 +121,7 @@
           <details id="models-manual"><summary>手动添加模型 ID</summary><label for="models-input" class="models-description">列表中没有的模型，每行一个完整 ID</label><textarea id="models-input" rows="2" placeholder="provider/custom-model" spellcheck="false" aria-describedby="models-help models-message"></textarea></details>
         </div>
         <fieldset class="model-defaults"><legend>自动保活默认参数</legend>
-          <label>随机间隔（秒）<span><input id="models-minimum" type="number" min="30" max="280" step="1" required aria-label="自动保活最短间隔"> ～ <input id="models-maximum" type="number" min="30" max="280" step="1" required aria-label="自动保活最长间隔"></span></label>
+          <label>随机间隔（秒）<span><input id="models-minimum" type="number" min="30" max="295" step="1" required aria-label="自动保活最短间隔"> ～ <input id="models-maximum" type="number" min="30" max="295" step="1" required aria-label="自动保活最长间隔"></span></label>
           <label>每段空闲最多尝试<input id="models-attempts" type="number" min="1" step="1" required aria-label="自动保活最大次数"></label>
           <label>最小缓存 token<input id="models-threshold" type="number" min="0" max="10000000" step="1" required aria-label="自动保活最小缓存 token"></label>
         </fieldset>

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {execFileSync} from 'node:child_process';
+import {PLUGIN_FILES} from '../app/core/release-contract.mjs';
 const platform=process.platform==='darwin'?'mac':process.platform==='win32'?'win':'linux';
 const pkg=JSON.parse(await fs.readFile('package.json','utf8'));
 const manifest=JSON.parse(await fs.readFile(`release/native/build-${platform}.json`,'utf8'));
@@ -22,8 +23,9 @@ if(platform==='mac'){
  const data=await fs.readFile(binary);if(data.includes(Buffer.from(os.homedir())))throw new Error('Local home path embedded in binary.');
  async function inspect(dir){for(const e of await fs.readdir(dir,{withFileTypes:true})){if(['node_modules','node','node.exe','Electron Framework.framework','bridge-contract'].includes(e.name))throw new Error(`Unexpected runtime or test helper: ${e.name}`);if(e.isDirectory())await inspect(path.join(dir,e.name));}}
  await inspect(app);
- for(const name of ['plugin/.claude-plugin/plugin.json','plugin/hooks/register.ts','plugin/hooks/policy.ts']){
-  const actual=await fs.readFile(path.join(app,'Contents/Resources/resources/marketplace',name));const expected=await fs.readFile(name);if(!actual.equals(expected))throw new Error(`Bundled connector differs: ${name}`);
+ for(const name of PLUGIN_FILES){
+  const source=['plugin/LICENSE','plugin/THIRD_PARTY_NOTICES.md'].includes(name)?path.basename(name):name;
+  const actual=await fs.readFile(path.join(app,'Contents/Resources/resources/marketplace',name));const expected=await fs.readFile(source);if(!actual.equals(expected))throw new Error(`Bundled connector differs: ${name}`);
  }
  macApp={path:app,signature:'PASS_AD_HOC_OR_BETTER',architectures:info.trim(),runtime:'system WebView'};
 }

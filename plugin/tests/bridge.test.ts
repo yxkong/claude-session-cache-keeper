@@ -12,10 +12,13 @@ function world(on: On, gate?: () => Promise<void>, environment: Record<string, s
   let rulesRead: (() => Promise<void>) | undefined
   let wrote: ((s: any) => void) | undefined
   let configRows: any[] = [], configError = false
+  let historyFails = false
+  let historyFailKind = ''
+  let historyStart: (() => Promise<void>) | undefined
   on('config.list', () => { if (configError) throw new Error('Configuration unavailable'); return { value: configRows } })
   on('env.get', ($, e) => ({ value: environment[e.name] }))
   on('fs.read', async ($, e) => { if (e.path === '/bridge/model-rules.json') await rulesRead?.(); if (!files.has(e.path)) throw new Error('ENOENT'); return { value: files.get(e.path) } })
-  on('fs.write', ($, e) => { files.set(e.path, e.text); if (e.path.includes('/sessions/')) wrote?.(JSON.parse(e.text)); return { value: undefined } })
+  on('fs.write', async ($, e) => { if(e.path.includes('/history/')) {const kind=JSON.parse(e.text).kind;if(historyFails || (historyFailKind && kind===historyFailKind))throw new Error('Synthetic history failure');if(kind==='keepalive-start')await historyStart?.();} files.set(e.path, e.text); if (e.path.includes('/sessions/')) wrote?.(JSON.parse(e.text)); return { value: undefined } })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.end', ($, e) => ({ sessionId: e.sessionId }))
   on('classic.SessionStart', () => ({}))
@@ -44,7 +47,7 @@ function world(on: On, gate?: () => Promise<void>, environment: Record<string, s
     files.set(`/bridge/controls/${s.id}.json`, JSON.stringify({ schema: 1, id: s.id, revision: String(Math.random()), enabled, policy: { minSeconds: 260, maxSeconds: 280, maxAttempts: 6, minCachedTokens: 0, ...extra } }))
   }
   const models = (...models: string[]) => files.set('/bridge/model-rules.json', JSON.stringify({ schema: 1, models }))
-  return { files, forks, snapshot, control, models, setConfig: (rows: any[], fail = false) => { configRows = rows; configError = fail }, onRulesRead: (fn: () => Promise<void>) => { rulesRead = fn }, setModel: (model: string) => { sessionModel = model }, switchTo: (id: string) => { sessionID = id }, onSnapshot: (fn: (s: any) => void) => { wrote = fn } }
+  return { files, forks, snapshot, control, models, failHistory: (kind = '') => { if(kind)historyFailKind=kind;else historyFails = true }, onHistoryStart: (fn:()=>Promise<void>)=>{historyStart=fn}, history: () => [...files].filter(([p]) => p.includes('/history/') && p.endsWith('.json')).map(([,s]) => JSON.parse(s)), setConfig: (rows: any[], fail = false) => { configRows = rows; configError = fail }, onRulesRead: (fn: () => Promise<void>) => { rulesRead = fn }, setModel: (model: string) => { sessionModel = model }, switchTo: (id: string) => { sessionID = id }, onSnapshot: (fn: (s: any) => void) => { wrote = fn } }
 }
 const turn = { answer: 'done', durationMs: 0, isAborted: false, reason: 'answer' as const, turnId: 'T1', usage }
 async function complete($: EngineInterface, input: TurnCompleteInput = turn) {
@@ -552,4 +555,73 @@ test('persistent automatic policy applies custom budgets without replenishing th
   w.files.set('/bridge/model-rules.json', JSON.stringify(rules))
   await clock.advance(2000)
   expect(w.snapshot().enabled).toBe(false)
+})
+
+test('history survives budget reset and session end without duplicate normal request totals', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  w.control(true)
+  await complete($)
+  await clock.advance(280_000)
+  expect(w.forks.length).toBe(1)
+  const before = w.history().filter(e => e.kind === 'keepalive-result')
+  expect(before.length).toBe(1)
+  expect(before[0].usage.read).toBe(100_000)
+  await complete($, { ...turn, turnId: 'T2' })
+  expect(w.snapshot().attempts).toBe(0)
+  expect(w.history().filter(e => e.kind === 'keepalive-result').length).toBe(1)
+  await $.session.end({ sessionId: 'S1', reason: 'prompt_input_exit', resume: { id: 'S1' } })
+  expect(w.history().some(e => e.kind === 'end')).toBe(true)
+  expect(w.history().filter(e => e.kind === 'request').length).toBe(2)
+})
+test('history write failure prevents a paid fork but never blocks a normal answer', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  w.control(true)
+  w.failHistory()
+  await complete($)
+  await clock.advance(280_000)
+  expect(w.forks.length).toBe(0)
+  expect(w.snapshot().phase).toBe('error')
+  expect(w.snapshot().historyError.length > 0).toBe(true)
+})
+test('a 295-second policy can send before its deadline and records the request', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  w.control(true, { minSeconds: 295, maxSeconds: 295 })
+  await complete($)
+  await clock.advance(294_000)
+  expect(w.forks.length).toBe(0)
+  await clock.advance(2_000)
+  expect(w.forks.length).toBe(1)
+  expect(w.history().filter(e => e.kind === 'keepalive-start').length).toBe(1)
+})
+
+test('result persistence failure leaves an unknown-cost start and stops further forks', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  w.control(true); await complete($)
+  w.failHistory('keepalive-result')
+  await clock.advance(280_000)
+  expect(w.forks.length).toBe(1)
+  expect(w.history().filter(e => e.kind === 'keepalive-start').length).toBe(1)
+  expect(w.history().filter(e => e.kind === 'keepalive-result').length).toBe(0)
+  expect(w.snapshot().phase).toBe('error')
+  await clock.advance(300_000)
+  expect(w.forks.length).toBe(1)
+})
+test('a history write that crosses the deadline cancels without spending', async ($, on) => {
+  const clock = mock.clock(on, { now: START }), w = world(on)
+  await $.session.start({ cwd: '/work/project', surface: 'desktop', isInteractive: true })
+  w.control(true, { minSeconds: 295, maxSeconds: 295 }); await complete($)
+  let release = () => {}
+  w.onHistoryStart(() => new Promise<void>(resolve => { release = resolve }))
+  await clock.advance(296_000)
+  await clock.advance(6_000)
+  release()
+  await clock.advance(2_000)
+  expect(w.forks.length).toBe(0)
+  const cancelled = w.history().find(e => e.kind === 'keepalive-result')
+  expect(cancelled.status).toBe('cancelled')
+  expect(cancelled.usage.read).toBe(0)
 })

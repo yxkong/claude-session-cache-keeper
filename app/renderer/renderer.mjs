@@ -1,4 +1,5 @@
-import { defaults, validatePolicy, validateModelRules, validModelID } from '../core/contracts.mjs';
+import { defaults, limits, validatePolicy, validateModelRules, validModelID } from '../core/contracts.mjs';
+import { createLedger, groupSessions } from './ledger.mjs';
 import product from '../core/product.json';
 import releaseConfig from '../../release-config.json';
 const api = window.cacheKeeper;
@@ -25,6 +26,8 @@ const modelLabel = id => modelCatalog.models.find(m => m.id === id)?.label || id
 const describeModel = id => modelLabel(id) === id ? id : `${modelLabel(id)} (${id})`;
 const drafts = new Map();
 const fields = ['minimum', 'maximum', 'maximum-attempts', 'token-threshold'];
+for(const id of ['minimum','maximum','models-minimum','models-maximum']){$(id).min=String(limits.minSeconds);$(id).max=String(limits.maxSeconds);}
+const ledger=createLedger({api,getSelected,getSessions:()=>sessions,getModels:()=>modelCatalog.models,refresh});
 function tell(message, error = false) {
   $('notice').textContent = message; $('notice').className = 'notice' + (error ? ' error' : ''); $('notice').hidden = Boolean(document.querySelector('dialog[open]'));
   for(const kind of ['guide','about'])if($(kind+'-dialog').open){$(kind+'-feedback').textContent=message;$(kind+'-feedback').className='support-feedback'+(error?' error':'');}
@@ -43,7 +46,7 @@ function basename(p) { return p.split(/[\\/]/).filter(Boolean).at(-1) || p; }
 function fmt(n) { return Number(n || 0).toLocaleString('zh-CN'); }
 function renderList() {
   const query = $('search').value.trim().toLowerCase();
-  const list = sessions.filter(s => ($('offline').checked || s.online) && `${s.title} ${s.project} ${s.sessionId}`.toLowerCase().includes(query));
+  const list = sessions.filter(s => ($('offline').checked || s.online || s.id===selected) && `${s.title} ${s.project} ${s.sessionId}`.toLowerCase().includes(query));
   list.sort((a, b) => Number(b.online) - Number(a.online) || a.title.localeCompare(b.title, 'zh-CN'));
   const signature=JSON.stringify([selected,query,$('offline').checked,list.map(s=>[s.id,s.title,s.project,s.sessionId,currentPhase(s),s.enabled,s.online,s.current,s.phase])]);
   if (signature===listSignature) return;
@@ -86,11 +89,12 @@ function renderDetail() {
   $('countdown').textContent = s.enabled && s.phase === 'scheduled' ? `${Math.max(0, Math.ceil((s.nextAt - Date.now()) / 1000))} 秒后` : '—';
   $('last-result').textContent = s.lastHit === true ? '最近一次续热命中缓存' : s.lastHit === false ? '最近一次未命中，已停止' : '本轮尚无续热结果';
   for (const [id, value] of [['cache-size', s.cacheTokens], ['cache-reads', s.readTokens], ['cache-writes', s.writeTokens], ['outputs', s.outputTokens]]) $(id).textContent = fmt(value);
+  ledger.render(s);
   updateButtons();
 }
 function updateButtons() {
   const s = getSelected(); if (!s) return;
-  const valid = validDraft(); $('validation').textContent = valid ? '' : '间隔需为 30～280 秒的整数，最短不能大于最长；尝试次数需为正整数，token 门槛需为 0～1000 万的整数。';
+  const valid = validDraft(); $('validation').textContent = valid ? readDraft().maxSeconds>280 ? '超过 280 秒时缓存余量较小；调度或网络延迟可能导致本轮停止或未命中。' : '' : `间隔需为 ${limits.minSeconds}～${limits.maxSeconds} 秒的整数，最短不能大于最长；尝试次数需为正整数，token 门槛需为 0～1000 万的整数。`;
   $('save').disabled = busy || !valid || !s.current;
   $('toggle').textContent = s.enabled ? '停止保活' : '应用设置并开启'; $('toggle').className = 'primary' + (s.enabled ? ' stop' : '');
   // Stop stays available even when a draft is invalid or the executor is old.
@@ -99,14 +103,14 @@ function updateButtons() {
 function render() { renderList(); renderDetail(); }
 async function refresh() {
   try {
-    const state = await api.state(); sessions = state.sessions;
+    const state = await api.state(); if(!globalThis.document)return; const previousKey=getSelected()?.sessionKey; sessions = groupSessions(state.sessions);ledger.update(state);
     modelRules = state.modelRules || { schema: 1, models: [] };
     modelCatalog = state.modelCatalog || { models: [], source: 'unavailable' };
-    const c = state.connector || {}, stale = sessions.filter(s => s.online && s.capabilities?.autoModelPolicy !== true).length;
+    const c = state.connector || {}, stale = sessions.filter(s => s.online && (s.capabilities?.autoModelPolicy !== true || s.capabilities?.sessionHistory !== true || (s.capabilities?.maxIntervalSeconds||280)<limits.maxSeconds)).length;
     $('connector-status').textContent = c.demo ? '演示模式 · 仅操作隔离数据' : c.error ? `连接插件检查失败：${c.error}` : `连接插件：${c.installedVersion ? `已安装 ${c.installedVersion}${c.enabled ? '' : '（未启用）'}` : '尚未安装'} · 应用内置 ${c.bundledVersion || state.executorVersion || '—'}${stale ? ` · ${stale} 条在线连接待重载（任务结束后使用 /reload-plugins）` : ''}`;
     $('connector-status').className = 'connector-status' + (!c.demo && (c.error || !c.enabled || stale || c.installedVersion !== c.bundledVersion) ? ' warning' : '');
     demo=Boolean(state.demo); if(state.updates){updateState=state.updates;renderUpdates();}
-    if (!selected || !sessions.some(s => s.id === selected)) selected = sessions.find(s => s.online)?.id || sessions[0]?.id || null;
+    if (!selected || !sessions.some(s => s.id === selected)) selected = sessions.find(s=>s.sessionKey===previousKey)?.id || sessions.find(s => s.online)?.id || sessions[0]?.id || null;
     document.body.classList.toggle('mac', state.platform === 'darwin');
     $('connection-count').textContent = `${state.demo ? '演示数据 · ' : ''}${sessions.filter(s => s.online).length} 个在线连接`;
     if (state.demo) { $('install').disabled = true; $('empty-install').disabled = true; }
@@ -118,7 +122,7 @@ async function refresh() {
     if (state.warnings?.length) tell(state.warnings.join('；'), true);
     render(); if ($('models-dialog').open) renderModelChoices();
     await api.ready?.();
-  } catch (e) { tell(e.message, true); }
+  } catch (e) { if(globalThis.document)tell(e.message, true); }
 }
 async function save(enable, stopping = false) {
   const s = getSelected(); if (!s || busy) return;
@@ -182,7 +186,7 @@ function validateModels() {
   const valid = validateModelRules(readModels());
   $('models-save').disabled = modelsBusy || !valid;
   $('models-selection-count').textContent = `已选 ${readModels().models.length} 个模型`;
-  $('models-message').textContent = valid ? '' : '模型 ID 不能包含空白字符且不超过 256 字符；间隔须为 30～280 秒、最短不大于最长，次数须为正整数，token 门槛须为 0～1000 万的整数。';
+  $('models-message').textContent = valid ? readModels().policy.maxSeconds>280 ? '超过 280 秒时缓存余量较小，调度或网络延迟可能导致停止或未命中；需新版执行器支持。' : '' : `模型 ID 不能包含空白字符且不超过 256 字符；间隔须为 ${limits.minSeconds}～${limits.maxSeconds} 秒、最短不大于最长，次数须为正整数，token 门槛须为 0～1000 万的整数。`;
   return valid;
 }
 $('model-rules').addEventListener('click', () => {

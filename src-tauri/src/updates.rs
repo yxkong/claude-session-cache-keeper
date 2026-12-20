@@ -129,7 +129,7 @@ impl Runtime {
             warnings.push(e.clone());
         }
         Ok(
-            json!({"sessions":rows,"modelRules":rules,"modelCatalog":models,"connector":self.connector.lock().unwrap().clone(),"warnings":warnings,"version":VERSION,"executorVersion":plugin_version(),"platform":platform(),"arch":arch(),"demo":self.demo,"updates":self.snapshot(),"guideSeen":crate::support::guide_seen(&self.root)}),
+            json!({"sessions":rows,"modelRules":rules,"modelCatalog":models,"prices":crate::pricing::book(&self.root).unwrap_or_else(|_|json!({"schema":1,"profiles":[]})),"connector":self.connector.lock().unwrap().clone(),"warnings":warnings,"version":VERSION,"executorVersion":plugin_version(),"platform":platform(),"arch":arch(),"demo":self.demo,"updates":self.snapshot(),"guideSeen":crate::support::guide_seen(&self.root)}),
         )
     }
     pub async fn refresh_connector(&self) {
