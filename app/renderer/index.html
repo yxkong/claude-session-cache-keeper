@@ -66,16 +66,14 @@
     <div class="support-heading dialog-heading"><h2 id="prices-title">模型价格</h2><button id="prices-close" class="dialog-close" type="button" aria-label="关闭">×</button></div>
     <form id="prices-form">
       <div class="dialog-body">
-        <label class="price-label" for="price-target">会话模型</label>
-        <select id="price-target" aria-label="应用价格的模型 ID" autofocus></select>
+        <label class="price-label" for="price-target-search" id="price-target-label">会话模型</label>
+        <div class="search-select"><select id="price-target" hidden tabindex="-1"></select><input id="price-target-search" role="combobox" aria-labelledby="price-target-label" aria-controls="price-target-options" aria-expanded="false" aria-autocomplete="list" autocomplete="off" placeholder="搜索会话模型" autofocus><div id="price-target-options" class="search-select-options" role="listbox" aria-labelledby="price-target-label" hidden></div></div>
         <input id="price-custom-target" hidden aria-label="自定义模型 ID" placeholder="输入模型 ID" autocomplete="off">
         <div id="price-binding" class="price-binding"><span id="price-current" class="ledger-muted"></span><button id="price-load-saved" type="button" class="text-button" hidden>恢复已存价格</button></div>
         <div class="price-catalogue-controls">
-          <div><label class="price-label" for="price-provider">价格提供商</label><select id="price-provider" aria-label="价格提供商"><option value="">全部提供商</option></select></div>
-          <div><label class="price-label" for="price-search">搜索价格模型</label><input id="price-search" type="search" placeholder="名称或 ID" aria-label="搜索价格目录"></div>
+          <div><label class="price-label" for="price-provider-search" id="price-provider-label">价格提供商</label><div class="search-select"><select id="price-provider" hidden tabindex="-1"><option value="">全部提供商</option></select><input id="price-provider-search" role="combobox" aria-labelledby="price-provider-label" aria-controls="price-provider-options" aria-expanded="false" aria-autocomplete="list" autocomplete="off" placeholder="全部提供商 · 输入搜索"><div id="price-provider-options" class="search-select-options" role="listbox" aria-labelledby="price-provider-label" hidden></div></div></div>
+          <div><label class="price-label" for="price-search" id="price-candidate-label">价格模型</label><div class="search-select"><select id="price-candidate" hidden tabindex="-1"><option value="">请选择模型</option></select><input id="price-search" role="combobox" aria-labelledby="price-candidate-label" aria-controls="price-candidate-options" aria-expanded="false" aria-autocomplete="list" autocomplete="off" placeholder="搜索模型名称或 ID"><div id="price-candidate-options" class="search-select-options" role="listbox" aria-labelledby="price-candidate-label" hidden></div></div></div>
         </div>
-        <label class="price-label" for="price-candidate">价格模型</label><select id="price-candidate" aria-label="价格目录模型"><option value="">请选择模型</option></select>
-        <p id="price-count" class="ledger-muted"></p>
         <div class="price-section-heading"><h3>单价</h3><span>USD / 百万 token</span></div>
         <div class="price-fields">
           <label>输入<input id="price-input" type="number" min="0" step="any" placeholder="未提供" aria-label="输入单价"></label>
@@ -144,7 +142,9 @@
         <div class="model-list-fields">
           <div class="model-choice-heading"><span>选择模型</span><button id="models-clear" type="button" class="text-button">清空选择</button></div>
           <p id="models-source" class="models-description" role="status"></p>
+          <input id="models-search" type="search" placeholder="搜索模型名称或 ID" aria-label="搜索保活模型" autocomplete="off">
           <div id="models-choices" class="model-choices" role="group" aria-label="自动保活模型"></div>
+          <p id="models-search-empty" class="models-description" hidden>没有匹配的模型</p>
 
           <details id="models-manual"><summary>手动添加模型 ID</summary><label for="models-input" class="models-description">列表中没有的模型，每行一个完整 ID</label><textarea id="models-input" rows="2" placeholder="provider/custom-model" spellcheck="false" aria-describedby="models-help models-message"></textarea></details>
         </div>

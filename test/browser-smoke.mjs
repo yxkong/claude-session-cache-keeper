@@ -57,17 +57,46 @@ const scenario=`(async()=>{
  if(view.startsWith('models')){
  $('model-rules').click();await until(()=>$('models-dialog').open);
  if($('models-choices').querySelectorAll('input').length!==7)throw new Error('Model selection must preserve the supplied choices');
- $('models-choices').querySelector('input').click();
+ $('models-search').value='演示模型6';$('models-search').dispatchEvent(new Event('input',{bubbles:true}));
+ const row=$('models-choices').querySelector('.model-choice:not([hidden])');if(!row||$('models-choices').querySelectorAll('.model-choice:not([hidden])').length!==1)throw new Error('Keepalive models must be searchable by name');row.querySelector('input').click();
+ $('models-search').value='missing model';$('models-search').dispatchEvent(new Event('input',{bubbles:true}));if($('models-search-empty').hidden||!row.querySelector('input').checked)throw new Error('Hidden model selections must survive search');
+ $('models-search').value='synthetic-model-6';$('models-search').dispatchEvent(new Event('input',{bubbles:true}));
  const action=$('models-save').getBoundingClientRect(),first=$('models-minimum').getBoundingClientRect(),second=$('models-maximum').getBoundingClientRect();
  if(action.bottom>innerHeight || Math.abs(first.height-second.height)>1)throw new Error('Model settings must share control sizing and keep Save visible');
  document.documentElement.dataset.testResult='PASS';return;
  }
  $('prices').click();await until(()=>$('price-candidate').options.length>1);
  if(!$('price-save').disabled)throw new Error('A directory model must be explicitly chosen');
- change('price-provider','anthropic');$('price-search').value='claude-sonnet-5-5';$('price-search').dispatchEvent(new Event('input',{bubbles:true}));change('price-candidate','anthropic/claude-sonnet-5-5');
+ const searchChoice=(inputId,listId,query,value)=>{const input=$(inputId);input.focus();input.click();input.value=query;input.dispatchEvent(new Event('input',{bubbles:true}));const row=[...$(listId).querySelectorAll('[role=option]')].find(r=>r.dataset.value===value);if(!row)throw new Error('Search did not find '+value);row.click();};
+ searchChoice('price-target-search','price-target-options','son55','claude-sonnet-5-5');
+ if(view.startsWith('price-model')){
+ const catalog=await window.cacheKeeper.prices(),model=catalog.models.at(-1);searchChoice('price-search','price-candidate-options',model.key,model.key);
+ if($('price-candidate').value!==model.key)throw new Error('A model beyond the initial catalog page must remain selectable');
+ const input=$('price-search');input.click();input.value=model.key;input.dispatchEvent(new Event('input',{bubbles:true}));
+ const menu=$('price-candidate-options').getBoundingClientRect(),row=$('price-candidate-options').querySelector('[role=option]'),rect=row.getBoundingClientRect();
+ if(menu.bottom>innerHeight||menu.top<0||!row.contains(document.elementFromPoint(rect.left+10,rect.top+10)))throw new Error('Price model choices must fit and remain clickable');
+ document.documentElement.dataset.testResult='PASS';return;
+ }
+ const providerInput=$('price-provider-search'),providerList=$('price-provider-options');
+ const searchProvider=query=>{providerInput.focus();providerInput.click();providerInput.value=query;providerInput.dispatchEvent(new Event('input',{bubbles:true}));};
+ searchProvider('ANTH-RPC');providerList.querySelector('[data-value="anthropic"]').click();
+ if($('price-provider').value!=='anthropic')throw new Error('Fuzzy provider selection must use its stable ID');
+ if(view.startsWith('provider')){
+ change('price-candidate','anthropic/claude-sonnet-5-5');$('price-input').value='13';$('price-input').dispatchEvent(new Event('input',{bubbles:true}));
+ searchProvider('no matching supplier');
+ if(!providerList.textContent.includes('没有匹配')||$('price-provider').value!=='anthropic'||$('price-input').value!=='13')throw new Error('An unmatched provider search must preserve the selection and price draft');
+ providerInput.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+ if(!providerList.hidden||!$('prices-dialog').open)throw new Error('Escape must close provider choices before the dialog');
+ searchProvider('anthrpc');
+ const menu=providerList.getBoundingClientRect(),row=providerList.querySelector('[data-value="anthropic"]'),rect=row.getBoundingClientRect();
+ if(menu.top<0||menu.bottom>innerHeight||Math.abs(menu.width-providerInput.getBoundingClientRect().width)>1)throw new Error('Provider choices must fit the viewport and align with the field');
+ if(!row.contains(document.elementFromPoint(rect.left+10,rect.top+10)))throw new Error('Provider choices must be visible and clickable above the dialog content');
+ document.documentElement.dataset.testResult='PASS';return;
+ }
+ searchChoice('price-search','price-candidate-options','SNT55','anthropic/claude-sonnet-5-5');
  if($('price-cacheRead').value!=='0.1' || $('price-cacheWrite1h').value!=='4')throw new Error('Source prices were not imported in USD/MTok units');
  const priceView=new URLSearchParams(location.search).get('view').startsWith('prices');
- const action=$('price-save').getBoundingClientRect(),select=$('price-provider').getBoundingClientRect(),input=$('price-search').getBoundingClientRect();
+ const action=$('price-save').getBoundingClientRect(),select=$('price-provider-search').getBoundingClientRect(),input=$('price-search').getBoundingClientRect();
  if(action.bottom>innerHeight || action.top<0)throw new Error('Import action must remain visible at the target viewport');
  if(Math.abs(select.height-input.height)>1 || select.height<32)throw new Error('Form controls must share the same height');
  if(!priceView){
@@ -105,7 +134,7 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
 const results=[];
 try{
- for(const view of ['prices','prices-compact','models','models-compact','setup','setup-dialog','history']){
+ for(const view of ['prices','prices-compact','provider-search','provider-compact','price-model-search','price-model-compact','models','models-compact','setup','setup-dialog','history']){
   const profile=await fs.mkdtemp(path.join(directory,'chrome-'));
   const screenshot=path.join(directory,view+'.png');
   const args=['--headless','--disable-gpu','--no-first-run','--no-default-browser-check','--disable-extensions','--disable-sync','--disable-background-networking','--hide-scrollbars','--user-data-dir='+profile,'--window-size='+(view.endsWith('compact')?'960,670':view==='history'?'1400,1600':'1080,820'),'--virtual-time-budget=12000','--dump-dom','--screenshot='+screenshot,origin+'/?view='+view];

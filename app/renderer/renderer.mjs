@@ -1,6 +1,7 @@
 import { defaults, limits, validatePolicy, validateModelRules, validModelID } from '../core/contracts.mjs';
 import { createLedger, groupSessions } from './ledger.mjs';
 import { createConnector } from './connector.mjs';
+import { matchesSearch } from './search-select.mjs';
 import product from '../core/product.json';
 import releaseConfig from '../../release-config.json';
 const api = window.cacheKeeper;
@@ -151,7 +152,7 @@ function renderModelChoices() {
     const focused = document.activeElement?.dataset?.modelId;
     const fragment = document.createDocumentFragment();
     for (const [id, display, source] of entries) {
-      const label = document.createElement('label'); label.className = 'model-choice';
+      const label = document.createElement('label'); label.className = 'model-choice';label.dataset.search=display;
       const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.dataset.modelId = id; checkbox.checked = selectedModels.has(id); checkbox.disabled = modelsBusy;
       const description = document.createElement('span'), name = document.createElement('strong'), hint = document.createElement('small'); name.textContent = display; hint.textContent = [display !== id ? id : '', source.includes('会话正在使用') ? '正在使用' : ''].filter(Boolean).join(' · '); description.append(name, hint); label.append(checkbox, description);
       checkbox.addEventListener('change', () => { if (checkbox.checked) selectedModels.add(id); else selectedModels.delete(id); validateModels(); }); fragment.append(label);
@@ -163,7 +164,11 @@ function renderModelChoices() {
   const hasOptions = live.some(s => s.modelOptionsStatus === 'available' && s.modelOptions?.length);
   $('models-source').textContent = modelCatalog.models.length ? `Claude Desktop · ${modelCatalog.models.length} 个模型` : modelCatalog.error || (hasOptions ? 'Claude Code 模型' : live.length ? '最近使用的模型' : '本机已保存的模型');
   $('models-selection-count').textContent = `已选 ${readModels().models.length} 个模型`;
+  filterModelChoices();
 }
+function filterModelChoices(){const rows=[...$('models-choices').querySelectorAll('.model-choice')];for(const row of rows)row.hidden=!matchesSearch([row.dataset.search,row.querySelector('input').dataset.modelId],$('models-search').value);$('models-search-empty').hidden=!rows.length||rows.some(row=>!row.hidden);}
+$('models-search').addEventListener('input',filterModelChoices);
+$('models-search').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing)event.preventDefault();});
 function validateModels() {
   const valid = validateModelRules(readModels());
   $('models-save').disabled = modelsBusy || !valid;
@@ -173,13 +178,14 @@ function validateModels() {
 }
 $('model-rules').addEventListener('click', () => {
   selectedModels = new Set(modelRules.models); $('models-input').value = ''; $('models-manual').open = false;
+  $('models-search').value='';
   const p = modelRules.policy || defaults;
   for (const [id, value] of [['models-minimum', p.minSeconds], ['models-maximum', p.maxSeconds], ['models-attempts', p.maxAttempts], ['models-threshold', p.minCachedTokens]]) $(id).value = String(value);
   const old = sessions.filter(s => s.online && s.capabilities?.autoModelPolicy !== true).length;
   $('models-compatibility').textContent = old ? `${old} 条连接需更新并重载插件。` : '';
   renderModelChoices(); validateModels(); const dialog = $('models-dialog');
   if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
-  $('models-choices').querySelector('input:not(:disabled)')?.focus({preventScroll:true});
+  $('models-search').focus({preventScroll:true});
 });
 $('models-close').addEventListener('click', () => { const dialog = $('models-dialog'); if (dialog.close) dialog.close(); else dialog.removeAttribute('open'); });
 $('models-input').addEventListener('input', validateModels);

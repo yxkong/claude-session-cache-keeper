@@ -1,6 +1,6 @@
 # Source map
 
-项目：CacheKeeper / claude-session-cache-keeper；类型：engineering；应用版本：0.6.0；连接插件：0.4.0。
+项目：CacheKeeper / claude-session-cache-keeper；类型：engineering；应用版本：0.6.1；连接插件：0.4.0。
 
 - `docs/contract.md`：用户行为、平台与验收边界。
 - `docs/updates.md`、`release-config.json`：更新行为、发布配置与兼容边界。
@@ -15,6 +15,7 @@
 - `src-tauri/src/release.rs`、`updates.rs`：发布契约、下载校验及应用/插件更新。
 - `src-tauri/src/lib.rs`、`tauri.conf.json`：Tauri 生命周期、托盘及受限 IPC。
 - `app/renderer/`：界面和交互；`connector.mjs` 负责安装、暂停确认、重载及记录就绪的可观察流程。
+- `app/renderer/search-select.mjs`：可检索的单选字段；搜索草稿与已选 ID 分开，保留键盘及输入法行为。
 - `app/core/product.json`、`src-tauri/src/support.rs`：产品与公众号资料、首次使用偏好及固定产品链接。
 - `assets/brand/`：品牌主图；`scripts/icons.mjs` 生成各端图标。
 - `scripts/package.mjs`：跨平台运行包；`.github/workflows/build.yml`：原生安装器构建。

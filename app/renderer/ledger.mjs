@@ -1,3 +1,5 @@
+import {createSearchSelect} from './search-select.mjs';
+
 export function groupSessions(rows) {
   const groups = new Map();
   for (const row of rows) {
@@ -19,6 +21,10 @@ const priceFields=['input','output','cacheRead','cacheWrite','cacheWrite1h'];
 
 export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
   const $=id=>document.getElementById(id);
+  let priceOptions=[];
+  const targetPicker=createSearchSelect({select:$('price-target'),input:$('price-target-search'),list:$('price-target-options'),emptyLabel:true,emptyMessage:'没有匹配的会话模型'});
+  const providerPicker=createSearchSelect({select:$('price-provider'),input:$('price-provider-search'),list:$('price-provider-options'),emptyMessage:'没有匹配的提供商'});
+  const candidatePicker=createSearchSelect({select:$('price-candidate'),input:$('price-search'),list:$('price-candidate-options'),getOptions:()=>priceOptions,emptyMessage:'没有匹配的价格模型'});
   let profiles=[],catalog=null,candidate=null,tiers=[],loadingPrices=false,saving=false;
   let historySignature='',requestGeneration=0,nextCursor=null,historyEvents=[];
   const targetModel=()=>$('price-target').value || $('price-custom-target').value.trim();
@@ -84,15 +90,18 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
     const current=$('price-provider').value;
     $('price-provider').replaceChildren(new Option('全部提供商',''),...[...values].sort((a,b)=>a[1].localeCompare(b[1])).map(([id,name])=>new Option(name,id)));
     if(values.has(current))$('price-provider').value=current;
+    providerPicker.sync();
   }
   function catalogueOptions(){
-    const provider=$('price-provider').value,query=$('price-search').value.trim().toLowerCase();
-    const matches=(catalog?.models||[]).filter(m=>(!provider || m.providerId===provider) && `${m.modelId} ${m.name} ${m.providerName}`.toLowerCase().includes(query));
+    const provider=$('price-provider').value;
+    const matches=(catalog?.models||[]).filter(m=>!provider||m.providerId===provider);
+    const label=m=>`${provider?'':m.providerName+' · '}${m.name}${m.name!==m.modelId?' ('+m.modelId+')':''}`;
+    priceOptions=matches.map(m=>({value:m.key,label:label(m),search:[m.providerName,m.providerId,m.name,m.modelId]}));
     const shown=matches.slice(0,300);
     if(candidate && matches.some(m=>m.key===candidate.key) && !shown.some(m=>m.key===candidate.key))shown.unshift(candidate);
-    $('price-candidate').replaceChildren(new Option('请选择模型',''),...shown.map(m=>new Option(`${provider ? '' : m.providerName+' · '}${m.name}${m.name!==m.modelId ? ' ('+m.modelId+')' : ''}`,m.key)));
+    $('price-candidate').replaceChildren(new Option('请选择模型',''),...shown.map(m=>new Option(label(m),m.key)));
     if(candidate && shown.some(m=>m.key===candidate.key))$('price-candidate').value=candidate.key;
-    $('price-count').textContent=matches.length>300 ? `${count(matches.length)} 个模型，请选择提供商或搜索` : matches.length===0 ? '没有匹配的模型' : '';
+    candidatePicker.sync();
   }
   function selection(){
     const rates={};for(const key of priceFields){const el=$('price-'+key);rates[key]=el.value.trim()==='' ? null : el.valueAsNumber;}
@@ -132,18 +141,18 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
     finally {loadingPrices=false;$('price-refresh').disabled=false;validate();}
   }
   async function openPrices(){
+    targetPicker.close();providerPicker.close();candidatePicker.close();
     modelOptions();const session=getSelected();$('price-target').value=[session?.model,session?.configuredModel].find(id=>id && profiles.some(p=>p.model===id))||session?.configuredModel||session?.model||'';
-    $('price-custom-target').value='';$('price-custom-target').hidden=Boolean($('price-target').value);$('price-advanced').open=false;
+    targetPicker.sync();$('price-custom-target').value='';$('price-custom-target').hidden=Boolean($('price-target').value);$('price-advanced').open=false;
     candidate=null;tiers=[];$('price-provider').value='';$('price-search').value='';
     for(const key of priceFields)$('price-'+key).value='';$('price-multiplier').value='1';
-    $('price-feedback').textContent='';$('price-tier-note').textContent='';currentBinding();validate();showDialog('prices-dialog');$('price-target').focus({preventScroll:true});
+    $('price-feedback').textContent='';$('price-tier-note').textContent='';currentBinding();validate();showDialog('prices-dialog');$('price-target-search').focus({preventScroll:true});targetPicker.close();
     if(catalog){providerOptions();catalogueOptions();}else await loadPrices();
     if(currentBinding())await loadSaved();
   }
   $('prices').addEventListener('click',openPrices);$('history-prices').addEventListener('click',openPrices);
   $('prices-close').addEventListener('click',()=>closeDialog('prices-dialog'));
-  $('price-provider').addEventListener('change',()=>{candidate=null;catalogueOptions();chooseCandidate();});
-  $('price-search').addEventListener('input',()=>{candidate=null;catalogueOptions();chooseCandidate();});
+  $('price-provider').addEventListener('change',()=>{if(candidate&&(!$('price-provider').value||candidate.providerId===$('price-provider').value)){catalogueOptions();validate();return;}candidate=null;catalogueOptions();chooseCandidate();});
   $('price-candidate').addEventListener('change',chooseCandidate);
   $('price-target').addEventListener('change',()=>{$('price-custom-target').hidden=Boolean($('price-target').value);candidate=null;catalogueOptions();chooseCandidate();currentBinding();if(currentBinding())loadSaved();validate();});
   $('price-custom-target').addEventListener('input',()=>{currentBinding();validate();});$('price-multiplier').addEventListener('input',validate);
@@ -151,7 +160,7 @@ export function createLedger({api,getSelected,getSessions,getModels,refresh}) {
     const saved=currentBinding();if(!saved)return;if(!catalog)await loadPrices();
     candidate=catalog?.models?.find(m=>m.key===saved.key)||null;
     if(!candidate){$('price-feedback').textContent='已存模型不在当前目录，请重新选择。';return;}
-    $('price-provider').value=candidate.providerId;$('price-search').value='';catalogueOptions();$('price-candidate').value=candidate.key;
+    $('price-provider').value=candidate.providerId;providerPicker.sync();catalogueOptions();$('price-candidate').value=candidate.key;candidatePicker.sync();
     for(const key of priceFields)$('price-'+key).value=saved.rates[key]??'';tiers=saved.tiers;$('price-multiplier').value=String(saved.multiplier);
     $('price-advanced').open=saved.multiplier!==1;
     $('price-tier-note').textContent=tiers.length ? '含上下文阶梯价格' : '';validate();

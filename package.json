@@ -1,7 +1,7 @@
 {
   "name": "claude-session-cache-keeper",
   "productName": "CacheKeeper",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "按会话管理 Claude Code 缓存续热 · by yxkong",
   "author": "yxkong",
   "license": "MIT",

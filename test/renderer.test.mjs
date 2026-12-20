@@ -237,6 +237,81 @@ const priceCatalogue=()=>({schema:1,revision:'synthetic-test',source:'models.dev
 ]});
 function pick(v,id,value){v.$(id).value=value;v.$(id).dispatchEvent(new v.dom.window.Event('change',{bubbles:true}));}
 
+test('provider search matches names and IDs without changing a selection or price draft while searching',async t=>{
+ const catalog=priceCatalogue();catalog.models.push({...catalog.models[0],key:'openai-main/test',providerId:'openai-main',providerName:'OpenAI'});
+ const v=await view(t,{pricingCatalog:catalog});v.$('prices').click();await until(()=>v.$('price-candidate').options.length>1);
+ const search=v.$('price-provider-search'),options=v.$('price-provider-options');
+ search.focus();v.field('price-provider-search','SYNPROV');
+ assert.equal(options.querySelectorAll('[role=option]').length,1);options.querySelector('button').click();
+ assert.equal(v.$('price-provider').value,'provider');assert.equal(search.value,'Synthetic Provider');
+ pick(v,'price-candidate','provider/test');v.field('price-input',13);
+ search.focus();v.field('price-provider-search','no such provider');
+ assert.match(options.textContent,/没有匹配/);assert.equal(v.$('price-provider').value,'provider');assert.equal(v.$('price-input').value,'13');
+ const escape=new v.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});search.dispatchEvent(escape);
+ assert.equal(escape.defaultPrevented,true);assert.equal(options.hidden,true);assert.equal(v.$('prices-dialog').open,true);assert.equal(search.value,'Synthetic Provider');
+ search.click();v.field('price-provider-search','OPENAI_MAIN');options.querySelector('button').click();
+ assert.equal(v.$('price-provider').value,'openai-main');assert.equal(v.$('price-candidate').options.length,2);
+ assert.equal(v.$('price-save').disabled,true,'choosing a new provider requires choosing its model');
+ search.click();v.field('price-provider-search','全部');options.querySelector('button').click();
+ assert.equal(v.$('price-provider').value,'');assert.equal(search.value,'');
+ assert.equal(v.calls.length,0);
+});
+
+test('provider keyboard selection supports IME and never submits a price import',async t=>{
+ const catalog=priceCatalogue();catalog.models.push({...catalog.models[0],key:'other/test',providerId:'synthetic-other',providerName:'Synthetic Other'});
+ const v=await view(t,{pricingCatalog:catalog});v.$('prices').click();await until(()=>v.$('price-candidate').options.length>1);
+ const input=v.$('price-provider-search'),list=v.$('price-provider-options');input.focus();
+ input.dispatchEvent(new v.dom.window.CompositionEvent('compositionstart'));v.field('price-provider-search','synthetic');
+ input.dispatchEvent(new v.dom.window.KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}));assert.equal(v.$('price-provider').value,'');
+ input.dispatchEvent(new v.dom.window.CompositionEvent('compositionend'));
+ assert.equal(list.querySelectorAll('[role=option]').length,2);
+ input.dispatchEvent(new v.dom.window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+ const enter=new v.dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true});input.dispatchEvent(enter);
+ assert.equal(enter.defaultPrevented,true);assert.equal(v.$('price-provider').value,'provider');assert.equal(list.hidden,true);
+ await assert.rejects(fs.access(path.join(v.dir,'prices.json')),{code:'ENOENT'});
+});
+
+test('all price selectors search names and IDs, including catalog models outside the first 300 choices',async t=>{
+ const catalog=priceCatalogue();catalog.models.push(...Array.from({length:350},(_,i)=>({...catalog.models[0],key:`bulk/model-${i}`,providerId:'bulk',providerName:'Bulk',modelId:`model-${i}`,name:`Large model ${i}`})));
+ catalog.models.push({...catalog.models[0],key:'bulk/zz-final',providerId:'bulk',providerName:'Bulk',modelId:'zz-final',name:'ZZ Final model'});
+ const v=await view(t,{pricingCatalog:catalog,modelCatalog:{models:[{id:'model-test',label:'Local Friendly'}]}});
+ v.$('prices').click();await until(()=>v.$('price-candidate').options.length>1);
+ const target=v.$('price-target-search');target.focus();target.setSelectionRange(target.value.length,target.value.length);target.click();
+ assert.equal(target.value,'','opening starts a fresh query rather than relying on browser text selection');assert.equal(v.$('price-target').value,'model-test');
+ target.dispatchEvent(new v.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));assert.equal(target.value,'Local Friendly');
+ target.dispatchEvent(new v.dom.window.InputEvent('beforeinput',{inputType:'insertText',data:'L',bubbles:true}));assert.equal(target.value,'','typing after Escape also starts a fresh query');
+ const search=(input,list,query,value)=>{v.$(input).focus();v.$(input).click();v.field(input,query);const row=[...v.$(list).querySelectorAll('[role=option]')].find(r=>r.dataset.value===value);assert.ok(row);row.click();};
+ search('price-target-search','price-target-options','LCLFR','model-test');assert.equal(v.$('price-target').value,'model-test');
+ assert.equal([...v.$('price-candidate').options].some(o=>o.value==='bulk/zz-final'),false);
+ search('price-search','price-candidate-options','ZZFNL','bulk/zz-final');assert.equal(v.$('price-candidate').value,'bulk/zz-final');
+ v.field('price-input',13);v.$('price-search').click();v.field('price-search','missing price model');
+ assert.match(v.$('price-candidate-options').textContent,/没有匹配/);v.$('price-provider-search').focus();
+ assert.equal(v.$('price-candidate').value,'bulk/zz-final');assert.equal(v.$('price-input').value,'13');assert.match(v.$('price-search').value,/Final/);
+ search('price-provider-search','price-provider-options','BULK','bulk');assert.equal(v.$('price-input').value,'13','an applicable model survives provider filtering');
+ search('price-provider-search','price-provider-options','全部','');assert.equal(v.$('price-candidate').value,'bulk/zz-final');assert.equal(v.$('price-input').value,'13');
+ await assert.rejects(fs.access(path.join(v.dir,'prices.json')),{code:'ENOENT'});
+});
+
+test('keepalive model search retains hidden selections through refresh and explicit save',async t=>{
+ const v=await view(t,{modelCatalog:{models:[{id:'chosen-id',label:'Friendly Chosen'},{id:'other-id',label:'Other Model'}]}});
+ v.$('model-rules').click();v.field('models-search','FRNDCH');
+ const checkbox=[...v.$('models-choices').querySelectorAll('input')].find(i=>i.dataset.modelId==='chosen-id');
+ assert.equal(checkbox.closest('label').hidden,false);checkbox.click();v.field('models-search','OTHER_ID');
+ assert.equal(checkbox.closest('label').hidden,true);assert.equal(checkbox.checked,true);assert.match(v.$('models-selection-count').textContent,/已选 1/);
+ v.field('models-search','no matching model');assert.equal(v.$('models-search-empty').hidden,false);
+ const before=v.stateCalls();v.$('refresh').click();await until(()=>v.stateCalls()>before);assert.equal(v.$('models-search').value,'no matching model');
+ v.field('models-search','');assert.equal(v.$('models-search-empty').hidden,true);
+ v.$('models-save').click();await until(()=>v.$('models-message').textContent.includes('已保存 1 个模型'));
+ assert.deepEqual(JSON.parse(await fs.readFile(path.join(v.dir,'model-rules.json'),'utf8')).models,['chosen-id']);assert.equal(v.calls.length,0);
+});
+
+test('model version searches cannot combine repeated digits across display names and IDs',async t=>{
+ const catalog=priceCatalogue();catalog.models=[{...catalog.models[0],key:'provider/claude-sonnet-5',modelId:'claude-sonnet-5',name:'Claude Sonnet 5'},{...catalog.models[0],key:'provider/claude-sonnet-5-5',modelId:'claude-sonnet-5-5',name:'Claude Sonnet 5.5'}];
+ const v=await view(t,{pricingCatalog:catalog});v.$('prices').click();await until(()=>v.$('price-candidate').options.length>1);
+ v.$('price-search').focus();v.field('price-search','SNT55');
+ assert.deepEqual([...v.$('price-candidate-options').querySelectorAll('[role=option]')].map(row=>row.dataset.value),['provider/claude-sonnet-5-5']);
+});
+
 test('user-selected provider prices persist and the Rust ledger computes attributable net savings',async t=>{
  const v=await view(t,{historyEvents:ledgerEvents(),pricingCatalog:priceCatalogue()});
  assert.equal(v.$('history-cost').textContent,'未知');
